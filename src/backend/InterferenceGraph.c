@@ -549,6 +549,7 @@ void InterferenceGraph_SpillRegisters(int reg_class, int register_count)
                 object->u.var.info = CPrep_AllocateVarInfo();
                 object->u.var.uid = 0;
                 node->object = object;
+                Explain_SpillObject(object, reg_class, register_index);
             }
             if (node->object->datatype == DLOCAL && Registers_GetInfo(node->object)->in_param_area == 0) {
                 StackFrameEABI_AllocateObjectSlot(node->object);

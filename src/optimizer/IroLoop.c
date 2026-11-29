@@ -20,6 +20,7 @@
 #include "compiler/IroUtil.h"
 #include "compiler/IroVars.h"
 #include "compiler/Switch.h"
+#include "compiler/Explain.h"
 #include "version.h"
 #include <string.h>
 
@@ -510,6 +511,7 @@ IROExpr *fn_00461860(IROExpr *root, IROLinear *initial, IROLinear *step, IROLoop
     type = root->linear->rtype;
     temporary = create_temp_object(type);
     fn_0044ba70((temporary), 1, 1);
+    Explain_TempObject(temporary, "loop strength reduction: induction value", NULL);
     IroUtil_InitList(&initList);
     if (root->linear->type == IROLinearOp2Arg && root->linear->nodetype == EADD) {
         value = IroUtil_CopyLinearToList((root->linear), (&initList));
@@ -582,6 +584,7 @@ IROExpr *fn_00461860(IROExpr *root, IROLinear *initial, IROLinear *step, IROLoop
         }
         IroUtil_AppendLinear(value, &initList);
         stepTemporary = create_temp_object(step->rtype);
+        Explain_TempObject(stepTemporary, "loop strength reduction: step", NULL);
         operation = IrOptimizer_NewLinear(IROLinearOp2Arg);
         linear_index_counter++;
         operation->index = linear_index_counter;
@@ -3163,6 +3166,7 @@ struct IROLinear *create_loop_iteration_count(struct IROList *context, struct IR
     }
 
     resultObject = create_temp_object(type);
+    Explain_TempObject(resultObject, "loop unrolling: iteration count", NULL);
     fn_0044ba70((resultObject), 1, 1);
 
     assignment = IrOptimizer_NewLinear(IROLinearOp2Arg);
@@ -3258,6 +3262,7 @@ IROLinear *create_cond_left_add_assignment(IROList *list, IROLoop *holder)
     IroUtil_AppendLinear(operation, list);
 
     object = create_temp_object(type);
+    Explain_TempObject(object, "loop unrolling, by create_cond_left_add_assignment", NULL);
     fn_0044ba70(object, 1, 1);
 
     assignment = IrOptimizer_NewLinear(IROLinearOp2Arg);
@@ -3312,6 +3317,7 @@ IROLinear *create_bound_offset_temporary(IROLinear *object, int multiplier, IROL
     IroUtil_AppendLinear(combined, context);
 
     temporary = create_temp_object(type);
+    Explain_TempObject(temporary, "loop unrolling, by create_bound_offset_temporary", NULL);
     fn_0044ba70(temporary, 1, 1);
 
     result = IrOptimizer_NewLinear(IROLinearOp2Arg);
@@ -3393,6 +3399,7 @@ IROLinear *create_loop_ind_temporary(IROLoopInd *loop, long value, IROList *chai
     scaledValue->flags |= IROLF_Reffed;
 
     temporary = create_temp_object(type);
+    Explain_TempObject(temporary, "loop unrolling, by create_loop_ind_temporary", NULL);
     fn_0044ba70(temporary, 1, 1);
     assignment = IrOptimizer_NewLinear(IROLinearOp2Arg);
     linear_index_counter += 1;
@@ -3498,6 +3505,7 @@ IROLinear *create_induction_difference_temporary(IROLinear *object, SInt32 unuse
     difference->flags |= IROLF_Reffed;
 
     temporary = create_temp_object(type);
+    Explain_TempObject(temporary, "loop unrolling, by create_induction_difference_temporary", NULL);
     fn_0044ba70(temporary, 1, 1);
 
     result = IrOptimizer_NewLinear(IROLinearOp2Arg);
@@ -3599,6 +3607,7 @@ IROLinear *create_induction_offset_temporary(IROLinear *object, SInt32 count, IR
     sum->flags |= IROLF_Reffed;
 
     temporary = create_temp_object(type);
+    Explain_TempObject(temporary, "loop unrolling, by create_induction_offset_temporary", NULL);
     fn_0044ba70(temporary, 1, 1);
 
     assignment = IrOptimizer_NewLinear(IROLinearOp2Arg);

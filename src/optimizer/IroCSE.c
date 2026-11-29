@@ -21,6 +21,7 @@
 #include "compiler/IroSubable.h"
 #include "compiler/IroUtil.h"
 #include "compiler/IroVars.h"
+#include "compiler/Explain.h"
 
 CInt64 data_005834f8;
 unsigned int expression_count;
@@ -911,6 +912,7 @@ void IroCSE_CreateTemp(IROExpr *mapping)
     original = mapping->linear;
     type = original->rtype;
     replacement = create_temp_object(type);
+    Explain_TempObject(replacement, "IR common subexpression", NULL);
     mapping->temp = replacement;
     mappedObject = mapping->temp;
     fn_0044ba70(mappedObject, 1U, 1U);
@@ -959,6 +961,7 @@ void create_replacement_temp_assignment(IROExpr *replacement)
     IROLinear *assignment;
 
     replacement->temp = create_temp_object(replacement->linear->rtype);
+    Explain_TempObject(replacement->temp, "IR common subexpression", NULL);
     fn_0044ba70(replacement->temp, 1, 1);
     reference = IrOptimizer_NewLinear(IROLinearOperand);
     reference->u.node = create_objectrefnode(replacement->temp);
@@ -1058,6 +1061,7 @@ void move_common_sub(IROExpr *group)
         IroDump_Print("Moving common sub from node %d to %d\n", group->linear->index, nodes[splitIndex]->index);
         splitNode = IroUtil_GetLinearRangeStart(nodes[splitIndex]);
         group->temp = create_temp_object(group->linear->rtype);
+        Explain_TempObject(group->temp, "IR common subexpression", NULL);
         fn_0044ba70(group->temp, 1, 1);
         IroCSE_ReplaceReference(group->linear, group->temp, group->linear);
         IroUtil_MoveExprBefore(group, splitNode);

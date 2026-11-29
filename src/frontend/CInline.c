@@ -33,6 +33,7 @@
 #include "compiler/CompilerTools.h"
 #include "compiler/DWARF.h"
 #include "compiler/DumpIR.h"
+#include "compiler/Explain.h"
 #include "compiler/ELF_Endian.h"
 #include "compiler/IROUseDef.h"
 #include "compiler/InlineAsm.h"
@@ -1455,6 +1456,7 @@ ENode *setup_inline_locals_and_arguments(Object *function, CInlineInfo *inlineIn
         if (parameter->used != 0) {
             data_00582456[i] =
                 (variable = NewInlineVar(parameter->type, (SInt16)parameter->qual, parameter->storageFlags));
+            Explain_InlineVar(variable, function, parameter->name, 0);
             if (parameter->dirty == 0)
                 variable->flags |= OBJECT_FLAGS_2;
         } else {
@@ -1483,6 +1485,7 @@ ENode *setup_inline_locals_and_arguments(Object *function, CInlineInfo *inlineIn
             data_0058245a[i].arg = argument->node;
         } else {
             data_0058245a[i].var = NewInlineVar(parameter->type, (SInt16)parameter->qual, parameter->storageFlags);
+            Explain_InlineVar(data_0058245a[i].var, function, parameter->name, 1);
             data_0058245a[i].expr = NULL;
         }
         if (argument != NULL)
@@ -2165,6 +2168,7 @@ Statement *expand_inline_calls(Statement *stmt)
                 } else {
                     tempobj = NULL;
                 }
+                Explain_InlineVar(tempobj, obj, NULL, 2);
                 stmt = generate_inline_statements(obj, stmt, expr, x, newlabel(), tempobj, 1);
                 if (tempobj != NULL)
                     node = create_objectnode2(tempobj);

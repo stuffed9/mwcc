@@ -21,6 +21,7 @@
 #include "compiler/IroPropagate.h"
 #include "compiler/IroUtil.h"
 #include "compiler/Registers.h"
+#include "compiler/Explain.h"
 #include "driver/COSToolsCLT.h"
 #include "driver/CWPluginsPrivate.h"
 #include "driver/cc-eabi-ppc.h"
@@ -790,6 +791,7 @@ void IRO_ScalarizeClassDataMembers(void)
     for (classData = class_data_parts; classData != NULL; classData = classData->next) {
         if ((classData->flags & 1) == 0) {
             variable = create_temp_object(classData->type);
+            Explain_TempObject(variable, "struct member split into a variable", NULL);
             fn_0044ba70(variable, 1, 1);
             for (member = classData->uses; member != NULL; member = member->next) {
                 IroUtil_InitList(&range);

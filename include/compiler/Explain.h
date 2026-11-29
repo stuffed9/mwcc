@@ -43,6 +43,14 @@ extern void Explain_CoalesceWindow(int reg_class, int first, int last);
 extern void Explain_Copy(PCodeInstruction *instr, int dest, int src, int dest_root, int src_root, const char *result);
 extern void Explain_Slot(Object *object, int size, int alignment, int offset);
 extern void Explain_FrameLayout(void);
+/* The inliner made OBJECT for the parameter (IS_ARGUMENT 1) or local (0) NAME of the inlined FUNCTION, or for its
+ * result (2, NAME NULL). Recorded for the whole unit, because the inliner runs before the function's code generation
+ * (and, with -inline deferred, long before). */
+extern void Explain_InlineVar(Object *object, Object *function, struct HashNameNode *name, int is_argument);
+/* The optimizer made the temporary OBJECT; MAKER says how, VARIABLE (or NULL) is the variable it stands for. */
+extern void Explain_TempObject(Object *object, const char *maker, Object *variable);
+/* The register allocator made OBJECT as the stack slot of the spilled virtual register REG of REG_CLASS. */
+extern void Explain_SpillObject(Object *object, int reg_class, int reg);
 
 extern void IroDump_SetOutput(FILE *file, int enabled);
 extern void DumpIR_SetOutput(FILE *file);

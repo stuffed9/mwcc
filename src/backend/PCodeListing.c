@@ -1689,6 +1689,150 @@ void Explain_Slot(Object *object, int size, int alignment, int offset)
         explain_slots[explain_slot_count++] = object;
 }
 
+/* What made each unnamed (@) object: an inlined function's variable, an optimizer temp or a spill slot. Kept for the
+ * whole unit, because the inliner runs before the function's code generation (and, with -inline deferred, long
+ * before); an @ name is unique in the unit, so nothing is ever removed. Only names (HashNameNodes, which live as long
+ * as the unit) are kept, never the objects, which are freed per function. */
+typedef struct ExplainOrigin {
+    HashNameNode *object;
+    HashNameNode *function; /* the inlined function, or the variable that a later web belongs to */
+    HashNameNode *name;     /* the inlined function's parameter or local */
+    const char *maker;      /* EXPLAIN_MADE: what made it */
+    int kind;
+    int reg;                /* EXPLAIN_SPILL: register class * 100000 + virtual register */
+} ExplainOrigin;
+
+enum { EXPLAIN_INLINE_LOCAL, EXPLAIN_INLINE_PARAM, EXPLAIN_INLINE_RESULT, EXPLAIN_MADE, EXPLAIN_SPILL };
+
+static ExplainOrigin *explain_origins;
+static unsigned long explain_origin_count;
+static unsigned long explain_origin_capacity;
+static int explain_origin_recording = -1;
+
+static ExplainOrigin *Explain_NewOrigin(Object *object, int kind)
+{
+    ExplainOrigin *grown;
+    ExplainOrigin *origin;
+    unsigned long capacity;
+
+    if (explain_origin_recording < 0)
+        explain_origin_recording = getenv("MWCC_EXPLAIN") != NULL;
+    if (!explain_origin_recording || object == NULL || object->name == NULL)
+        return NULL;
+    if (explain_origin_count == explain_origin_capacity) {
+        capacity = explain_origin_capacity != 0 ? explain_origin_capacity * 2 : 256;
+        grown = (ExplainOrigin *)realloc(explain_origins, capacity * sizeof(*grown));
+        if (grown == NULL)
+            return NULL;
+        explain_origins = grown;
+        explain_origin_capacity = capacity;
+    }
+    origin = &explain_origins[explain_origin_count++];
+    origin->object = object->name;
+    origin->function = NULL;
+    origin->name = NULL;
+    origin->maker = NULL;
+    origin->kind = kind;
+    origin->reg = 0;
+    return origin;
+}
+
+void Explain_InlineVar(Object *object, Object *function, HashNameNode *name, int is_argument)
+{
+    ExplainOrigin *origin;
+
+    origin = Explain_NewOrigin(object, is_argument == 2 ? EXPLAIN_INLINE_RESULT
+                                       : is_argument ? EXPLAIN_INLINE_PARAM : EXPLAIN_INLINE_LOCAL);
+    if (origin != NULL) {
+        origin->function = function != NULL ? function->name : NULL;
+        origin->name = name;
+    }
+}
+
+void Explain_TempObject(Object *object, const char *maker, Object *variable)
+{
+    ExplainOrigin *origin;
+
+    if ((origin = Explain_NewOrigin(object, EXPLAIN_MADE)) != NULL) {
+        origin->maker = maker;
+        origin->function = variable != NULL ? variable->name : NULL;
+    }
+}
+
+void Explain_SpillObject(Object *object, int reg_class, int reg)
+{
+    ExplainOrigin *origin;
+
+    if ((origin = Explain_NewOrigin(object, EXPLAIN_SPILL)) != NULL)
+        origin->reg = reg_class * 100000 + reg;
+}
+
+static const ExplainOrigin *Explain_FindOriginByName(HashNameNode *name)
+{
+    unsigned long i;
+
+    if (name == NULL)
+        return NULL;
+    for (i = explain_origin_count; i-- > 0;) {
+        if (explain_origins[i].object == name)
+            return &explain_origins[i];
+    }
+    return NULL;
+}
+
+static const ExplainOrigin *Explain_FindOrigin(Object *object)
+{
+    return object != NULL ? Explain_FindOriginByName(object->name) : NULL;
+}
+
+static void Explain_PrintOriginText(const ExplainOrigin *origin)
+{
+    const ExplainOrigin *of;
+    const char *function;
+
+    function = origin->function != NULL ? origin->function->name : "?";
+    switch (origin->kind) {
+        case EXPLAIN_INLINE_LOCAL:
+        case EXPLAIN_INLINE_PARAM:
+            fprintf(explain_out, "inlined %s's %s %s", function,
+                    origin->kind == EXPLAIN_INLINE_PARAM ? "parameter" : "local",
+                    origin->name != NULL ? origin->name->name : "?");
+            break;
+        case EXPLAIN_INLINE_RESULT:
+            fprintf(explain_out, "inlined %s's result", function);
+            break;
+        case EXPLAIN_MADE:
+            fprintf(explain_out, "%s", origin->maker);
+            if (origin->function != NULL) {
+                fprintf(explain_out, " %s", function);
+                /* A later web of an unnamed variable: say what that one is (an inlined variable, never another
+                 * made object, so this doesn't recurse further). */
+                of = Explain_FindOriginByName(origin->function);
+                if (of != NULL && of->kind != EXPLAIN_MADE) {
+                    fprintf(explain_out, ", ");
+                    Explain_PrintOriginText(of);
+                }
+            }
+            break;
+        case EXPLAIN_SPILL:
+            fprintf(explain_out, "spill slot of %s%d", Explain_ClassName(origin->reg / 100000),
+                    origin->reg % 100000);
+            break;
+    }
+}
+
+/* After an object's name, what made it, when the name doesn't say. */
+static void Explain_PrintOrigin(Object *object)
+{
+    const ExplainOrigin *origin;
+
+    if ((origin = Explain_FindOrigin(object)) != NULL) {
+        fprintf(explain_out, " (");
+        Explain_PrintOriginText(origin);
+        fprintf(explain_out, ")");
+    }
+}
+
 void Explain_FrameLayout(void)
 {
     int i;
@@ -1702,8 +1846,27 @@ void Explain_FrameLayout(void)
             stack_frame_size, data_005880cc, outgoing_argument_size, gStackFrameSize, gGPRSaveSpan, gFPRSaveSpan);
     fprintf(explain_out, "  locals start at r1+0x%X\n", base);
     for (i = 0; i < explain_slot_count; i++) {
-        fprintf(explain_out, "  0x%lX(r1) %s size %ld\n", base + explain_slots[i]->u.var.uid,
+        fprintf(explain_out, "  0x%lX(r1) %s size %ld", base + explain_slots[i]->u.var.uid,
                 Explain_ObjectName(explain_slots[i]), explain_slots[i]->type->size);
+        Explain_PrintOrigin(explain_slots[i]);
+        fprintf(explain_out, "\n");
+    }
+}
+
+/* What made each @ object of this function so far (the inliner and the IR optimizer; spill slots come later, and only
+ * the FRAME section shows them). */
+static void Explain_ObjectOrigins(void)
+{
+    ObjectList *list;
+    const ExplainOrigin *origin;
+
+    fprintf(explain_out, "\n=== OBJECT ORIGINS ===\n");
+    for (list = locals; list != NULL; list = list->next) {
+        if ((origin = Explain_FindOrigin(list->object)) != NULL) {
+            fprintf(explain_out, "  %s ", list->object->name->name);
+            Explain_PrintOriginText(origin);
+            fprintf(explain_out, "\n");
+        }
     }
 }
 
@@ -1717,6 +1880,7 @@ void Explain_RegisterNumbers(void)
 
     if (!explain_active)
         return;
+    Explain_ObjectOrigins();
     fprintf(explain_out, "\n=== REGISTER NUMBERS ===\n");
     for (pass = 0; pass < 2; pass++) {
         for (list = pass == 0 ? arguments : locals; list != NULL; list = list->next) {

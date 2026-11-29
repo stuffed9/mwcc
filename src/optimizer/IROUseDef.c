@@ -18,6 +18,7 @@
 #include "compiler/IroLoop.h"
 #include "compiler/IroUtil.h"
 #include "compiler/IroVars.h"
+#include "compiler/Explain.h"
 
 struct BitVector *data_0058711c;
 struct BitVector *data_00587174;
@@ -696,6 +697,7 @@ void split_variable_range(VarRecord *entry)
     PrintUseDefValue("All defs: ", data_0058711c);
     PrintUseDefValue("All uses: ", data_00587174);
     object = create_temp_object(entry->object->type);
+    Explain_TempObject(object, "later web of", entry->object);
     for (use = entry->defs; use != NULL; use = use->varnext) {
         UInt32 wordIndex = use->index >> 5;
         if (wordIndex < data_00587f70->size && (1 << use->index & data_00587f70->bits[use->index >> 5]) != 0 &&

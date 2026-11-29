@@ -313,6 +313,7 @@ Object *CodeGen_AllocateTemporaryObject(Type *type)
     newEntry->next = temporary_objects;
     newEntry->object = object;
     temporary_objects = newEntry;
+    Explain_TempObject(object, "code generation temporary", NULL);
     return object;
 }
 

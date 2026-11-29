@@ -11,6 +11,7 @@
 #include "compiler/CFunc.h"
 #include "compiler/CObjC.h"
 #include "compiler/CompilerTools.h"
+#include "compiler/Explain.h"
 
 static TypeFunc data_005741b0 = {TYPEFUNC, 0, NULL, NULL, TYPE(&stsignedshort), 0, 0};
 static TypeFunc data_005741cc = {TYPEFUNC, 0, NULL, NULL, TYPE(&stunsignedlong), 0, 0};
@@ -82,6 +83,7 @@ ENode *expand_compound_assignment(ENode *expr)
             target = target->data.diadic.left;
         }
         state.temporary = create_temp_object(target->rtype);
+        Explain_TempObject(state.temporary, "temp of an expanded compound assignment", NULL);
         state.setup = ((ENode * (*)(ENode *, ENode *, UInt8))
                            makediadicnode)(((ENode * (*)(Object *)) create_objectnode)(state.temporary), target, 30);
     }

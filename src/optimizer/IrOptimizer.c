@@ -40,6 +40,7 @@
 #include "compiler/Switch.h"
 #include "driver/Files.h"
 #include "compiler/Objects.h"
+#include "compiler/Explain.h"
 
 SInt32 data_00587148;
 SInt32 data_005871b0;
@@ -447,6 +448,7 @@ void extract_right_operand_to_statement(ENode *node, int force)
 
     if (node->rtype->type != TYPEVOID && force == 0) {
         obj = create_temp_object(node->rtype);
+        Explain_TempObject(obj, "IR lowering temp", NULL);
         ind = new_enode(EINDIRECT);
         ind->data.monadic = create_objectrefnode(obj);
         if (node->rtype->type != TYPEVOID) {
@@ -503,6 +505,7 @@ void create_zero_initialized_temp_object(ENode *expr, Object **out)
     ENode *zero;
 
     *out = create_temp_object(expr->rtype);
+    Explain_TempObject(*out, "IR lowering temp", NULL);
 
     indirect = IRO_NewNode(EINDIRECT);
     indirect->data.monadic = create_objectrefnode(*out);
@@ -541,6 +544,7 @@ void insert_intconst_assignment(ENode *expr, Object **out)
     ENode *one;
 
     *out = create_temp_object(expr->rtype);
+    Explain_TempObject(*out, "IR lowering temp", NULL);
 
     indirect = IRO_NewNode(EINDIRECT);
     indirect->data.monadic = create_objectrefnode(*out);
@@ -591,6 +595,7 @@ void create_temp_object_assignment(ENode *expression, Object **tempObject)
         *tempObject = create_temp_object(expression->rtype);
     else
         *tempObject = create_temp_object(expression->data.monadic->rtype);
+    Explain_TempObject(*tempObject, "IR lowering temp", NULL);
 
     object = *tempObject;
     entry = (List12 *)lalloc(sizeof(List12));
@@ -637,6 +642,7 @@ void fn_00430e60(ENode *e, Object **pp)
 
     if (e->rtype->type != TYPEVOID) {
         *pp = create_temp_object(e->rtype);
+        Explain_TempObject(*pp, "IR lowering temp", NULL);
         ref = NewENode(EINDIRECT);
         ref->data.monadic = create_objectrefnode(*pp);
         ref->rtype = e->rtype;
@@ -698,6 +704,7 @@ void lower_monadic_expression_to_statement(ENode *e, Object **pp)
 
     if (e->rtype->type != TYPEVOID) {
         *pp = create_temp_object(e->rtype);
+        Explain_TempObject(*pp, "IR lowering temp", NULL);
         ref = NewENode(EINDIRECT);
         ref->data.monadic = create_objectrefnode(*pp);
         ref->rtype = e->rtype;
