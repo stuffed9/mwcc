@@ -8,6 +8,9 @@
 #include "compiler/CError.h"
 #include "compiler/CMangler.h"
 #include "compiler/CPrec.h"
+#include "compiler/CParser.h"
+#include "compiler/CInline.h"
+#include "compiler/CodeGen.h"
 #include "compiler/PCode.h"
 #include "compiler/Explain.h"
 #include "compiler/Coloring.h"
@@ -1416,18 +1419,52 @@ void Explain_Copy(PCodeInstruction *instr, int dest, int src, int dest_root, int
             p, dest_root, p, src_root, result);
 }
 
-void Explain_DumpGraph(int reg_class, int register_count, int available)
+/* The spill costs that SpillCode_ComputeSpillCosts would add, computed on the side so the graph is not touched. */
+static int *Explain_SpillCosts(int reg_class, int register_count)
+{
+    int *costs;
+    PCodeBlock *block;
+    PCodeInstruction *instruction;
+    PCodeOperand *operand;
+    int weight;
+    int i;
+
+    costs = (int *)calloc(register_count, sizeof(int));
+    if (costs == NULL)
+        return NULL;
+    for (block = gPCodeBlocks; block != NULL; block = block->next) {
+        weight = copts.optimizesize ? 1 : block->execution_weight;
+        for (instruction = block->instructions; instruction != NULL; instruction = instruction->next) {
+            operand = instruction->operandData.operands;
+            for (i = 0; i < instruction->operand_count; i++, operand++) {
+                if (operand->kind != reg_class || operand->value.reg >= register_count)
+                    continue;
+                if (((signed char)operand->flags & PCodeOperand_Use) != 0)
+                    costs[operand->value.reg] += weight * 2;
+                if (((signed char)operand->flags & PCodeOperand_Definition) != 0)
+                    costs[operand->value.reg] += weight;
+            }
+        }
+    }
+    return costs;
+}
+
+/* spill_limit is gColoringRegisterCount: nodes numbered at or above it (spill temps) are never spill candidates. */
+void Explain_DumpGraph(int reg_class, int register_count, int available, int spill_limit)
 {
     int reg;
     int i;
     InterferenceNode *node;
     const char *p;
+    int *costs;
 
     if (!explain_active)
         return;
     p = Explain_ClassName(reg_class);
     fprintf(explain_out, "\n=== INTERFERENCE %s: %d virtual registers, %d colours ===\n", p, register_count - 32,
             available);
+    fprintf(explain_out, "  spill limit %s%d\n", p, spill_limit);
+    costs = Explain_SpillCosts(reg_class, register_count);
     for (reg = 32; reg < register_count; reg++) {
         node = gInterferenceGraph[reg];
         if (node->flags & Interference_Coalesced) {
@@ -1438,11 +1475,16 @@ void Explain_DumpGraph(int reg_class, int register_count, int available)
             /* never used in this class */
             continue;
         }
-        fprintf(explain_out, "  %s%d [%s] degree %d:", p, reg, Explain_ObjectName(node->object), node->degree);
+        fprintf(explain_out, "  %s%d [%s] degree %d cost %d", p, reg, Explain_ObjectName(node->object), node->degree,
+                node->spill_cost + (costs != NULL ? costs[reg] : 0));
+        if (node->physical_register != -1)
+            fprintf(explain_out, " phys %d", node->physical_register);
+        fprintf(explain_out, ":");
         for (i = 0; i < node->neighbor_count; i++)
             fprintf(explain_out, " %s%d", p, node->neighbors[i]);
         fprintf(explain_out, "\n");
     }
+    free(costs);
 }
 
 void Explain_DumpStack(InterferenceNode *stack)
@@ -1468,9 +1510,15 @@ void Explain_SelectNode(int reg_class, InterferenceNode *node, unsigned int colo
         return;
     p = Explain_ClassName(reg_class);
     if (node == NULL) {
+        const unsigned char *used = Registers_UsedPhysical(reg_class);
+
         fprintf(explain_out, "  colours, lowest first:");
         for (color = 0; color < 32; color++)
             if (colors & (1U << color))
+                fprintf(explain_out, " %s%d", p, color);
+        fprintf(explain_out, "\n  claim order:");
+        for (color = 31; color >= (reg_class == 2 ? 20 : 14); color--)
+            if (used[color] == 0)
                 fprintf(explain_out, " %s%d", p, color);
         fprintf(explain_out, "\n");
         return;
@@ -1550,5 +1598,31 @@ void Explain_FrameLayout(void)
     for (i = 0; i < explain_slot_count; i++) {
         fprintf(explain_out, "  0x%lX(r1) %s size %ld\n", base + explain_slots[i]->u.var.uid,
                 Explain_ObjectName(explain_slots[i]), explain_slots[i]->type->size);
+    }
+}
+
+/* The virtual register of every parameter and named local, in the order of the compiler's lists: parameters in
+ * declaration order, then the named locals in reverse declaration order. */
+void Explain_RegisterNumbers(void)
+{
+    ObjectList *list;
+    VarInfo *info;
+    int pass;
+
+    if (!explain_active)
+        return;
+    fprintf(explain_out, "\n=== REGISTER NUMBERS ===\n");
+    for (pass = 0; pass < 2; pass++) {
+        for (list = pass == 0 ? arguments : locals; list != NULL; list = list->next) {
+            if (list->object == NULL || list->object->name == NULL)
+                continue;
+            if (pass == 1 && CParser_IsNullOrAtOrDollarPrefixedName(list->object->name))
+                continue;
+            info = Registers_GetInfo(list->object);
+            if (info == NULL || info->reg == 0 || info->used == 0 || info->noregister != 0)
+                continue;
+            fprintf(explain_out, "  %s %s%d %s\n", pass == 0 ? "param" : "local",
+                    info->is_vector ? "v" : (info->is_fpr ? "f" : "r"), info->reg, Explain_ObjectName(list->object));
+        }
     }
 }

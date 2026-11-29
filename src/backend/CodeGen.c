@@ -862,6 +862,7 @@ void allocate_registers_and_local_slots(void)
         CodeGen_EnumerateArgumentRegisters(bind_object_register);
     if (gUseVirtualRegisterNumbers_00587f00 != 0) {
         allocate_object_registers();
+        Explain_RegisterNumbers();
     } else {
         allocate_saved_gprs();
         if (copts.operandsDebug == 0)
