@@ -1431,6 +1431,7 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
         previousStatement = entry;
     }
     Registers_CheckpointCoalesceWindow();
+    Explain_TagStatement(0);
     for (statement = statementList->next; statement != NULL; statement = statement->next) {
         gCurrentStatement = statement;
         switch (statement->type) {
@@ -1542,6 +1543,7 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
                 CError_FATAL(1872);
                 break;
         }
+        Explain_TagStatement(statement->sourceoffset);
         Registers_UpdateCoalesceWindow();
     }
     Registers_CloseCoalesceWindow();

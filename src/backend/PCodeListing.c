@@ -1261,6 +1261,100 @@ static int Explain_NameMatches(const char *name)
     return 0;
 }
 
+/* The source line of the statement that generated each instruction, kept on the side (instruction -> line) so that
+ * the compiler's own structures don't change. Filled while the statements are turned into instructions. */
+static PCodeInstruction **explain_line_keys;
+static long *explain_line_values;
+static unsigned long explain_line_capacity;
+static unsigned long explain_line_count;
+
+static unsigned long Explain_LineSlot(PCodeInstruction *instr)
+{
+    unsigned long i;
+
+    i = (((unsigned long)instr >> 3) * 2654435761UL) & (explain_line_capacity - 1);
+    while (explain_line_keys[i] != NULL && explain_line_keys[i] != instr)
+        i = (i + 1) & (explain_line_capacity - 1);
+    return i;
+}
+
+static void Explain_ResetLines(void)
+{
+    free(explain_line_keys);
+    free(explain_line_values);
+    explain_line_keys = NULL;
+    explain_line_values = NULL;
+    explain_line_capacity = 0;
+    explain_line_count = 0;
+}
+
+static long Explain_LineOf(PCodeInstruction *instr)
+{
+    unsigned long i;
+
+    if (explain_line_capacity == 0)
+        return 0;
+    i = Explain_LineSlot(instr);
+    return explain_line_keys[i] == instr ? explain_line_values[i] : 0;
+}
+
+static int Explain_GrowLines(void)
+{
+    PCodeInstruction **keys;
+    long *values;
+    unsigned long capacity;
+    unsigned long i;
+    unsigned long slot;
+
+    keys = explain_line_keys;
+    values = explain_line_values;
+    capacity = explain_line_capacity;
+    explain_line_capacity = capacity != 0 ? capacity * 2 : 4096;
+    explain_line_keys = (PCodeInstruction **)calloc(explain_line_capacity, sizeof(*explain_line_keys));
+    explain_line_values = (long *)calloc(explain_line_capacity, sizeof(*explain_line_values));
+    if (explain_line_keys == NULL || explain_line_values == NULL) {
+        free(explain_line_keys);
+        free(explain_line_values);
+        explain_line_keys = keys;
+        explain_line_values = values;
+        explain_line_capacity = capacity;
+        return 0;
+    }
+    for (i = 0; i < capacity; i++) {
+        if (keys[i] != NULL) {
+            slot = Explain_LineSlot(keys[i]);
+            explain_line_keys[slot] = keys[i];
+            explain_line_values[slot] = values[i];
+        }
+    }
+    free(keys);
+    free(values);
+    return 1;
+}
+
+/* Give every instruction that has no line yet the line of the statement just generated (0 before the first). */
+void Explain_TagStatement(long line)
+{
+    PCodeBlock *block;
+    PCodeInstruction *instr;
+    unsigned long slot;
+
+    if (!explain_active)
+        return;
+    for (block = gPCodeBlocks; block != NULL; block = block->next) {
+        for (instr = block->instructions; instr != NULL; instr = instr->next) {
+            if ((explain_line_count + 1) * 2 > explain_line_capacity && !Explain_GrowLines())
+                return;
+            slot = Explain_LineSlot(instr);
+            if (explain_line_keys[slot] == NULL) {
+                explain_line_keys[slot] = instr;
+                explain_line_values[slot] = line;
+                explain_line_count++;
+            }
+        }
+    }
+}
+
 void Explain_BeginFunction(Object *function)
 {
     char *value;
@@ -1274,6 +1368,7 @@ void Explain_BeginFunction(Object *function)
     }
     explain_active = 0;
     explain_slot_count = 0;
+    Explain_ResetLines();
     if (function != NULL && function->name != NULL && Explain_NameMatches(function->name->name)) {
         if (explain_out == NULL) {
             value = getenv("MWCC_EXPLAIN_OUT");
@@ -1368,6 +1463,7 @@ void Explain_ListBlocks(const char *stage)
     char buf[640];
     const char *mnemonic;
     int length;
+    long line;
 
     if (!explain_active)
         return;
@@ -1391,7 +1487,11 @@ void Explain_ListBlocks(const char *stage)
                 fn_004c4bf0(instr, buf);
             else
                 strcpy(buf, "B<removed> (label of a block that a late pass removed)");
-            fprintf(explain_out, "%s\n", buf);
+            line = Explain_LineOf(instr);
+            if (line > 0)
+                fprintf(explain_out, "%s ;@%ld\n", buf, line);
+            else
+                fprintf(explain_out, "%s\n", buf);
         }
     }
 }
