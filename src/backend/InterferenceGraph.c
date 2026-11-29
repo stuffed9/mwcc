@@ -25,6 +25,7 @@
 #include "compiler/SpillCode.h"
 #include "compiler/StackFrameEABI.h"
 #include "compiler/Explain.h"
+#include "compiler/Whatif.h"
 
 struct PCodeBlock *gPCodeBlocks;
 short gGPRCoalesceFirst;
@@ -689,6 +690,7 @@ void SpillCode_CoalesceCopies(SInt32 regclass, UInt32 numRegs)
     PCodeInstruction *instr;
     SInt16 destinationReg, sourceReg;
     SInt16 lowerReg, upperReg;
+    int merge;
 
     if (regclass == 0)
         opcode = 0x8b;
@@ -730,8 +732,17 @@ void SpillCode_CoalesceCopies(SInt32 regclass, UInt32 numRegs)
                              destinationReg, sourceReg, "kept: they interfere");
                 continue;
             }
-            if (destinationReg < 32 || sourceReg < 32 ||
-                (Coalesce_InRange(destinationReg, regclass) && Coalesce_InRange(sourceReg, regclass))) {
+            merge = destinationReg < 32 || sourceReg < 32 ||
+                    (Coalesce_InRange(destinationReg, regclass) && Coalesce_InRange(sourceReg, regclass));
+            /* What-if: keep a copy that would merge, or merge one kept only for the window (they don't interfere). */
+            if (Whatif_Active() &&
+                Whatif_DecideOnce("coalesce", instr, 1, "%s%d <- %s%d (roots %s%d, %s%d): %s",
+                                  Explain_ClassName(regclass), instr->operandData.operands[0].value.reg,
+                                  Explain_ClassName(regclass), instr->operandData.operands[1].value.reg,
+                                  Explain_ClassName(regclass), destinationReg, Explain_ClassName(regclass), sourceReg,
+                                  merge ? "merged" : "kept: outside the coalesce window"))
+                merge = !merge;
+            if (merge) {
                 lowerReg = (sourceReg < destinationReg) ? sourceReg : destinationReg;
                 upperReg = (sourceReg > destinationReg) ? sourceReg : destinationReg;
                 Explain_Copy(instr, instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,

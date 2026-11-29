@@ -34,6 +34,8 @@
 #include "compiler/PCodeAssembly.h"
 #include "compiler/Registers.h"
 #include "compiler/Switch.h"
+#include "compiler/Whatif.h"
+#include <string.h>
 
 SInt32 gVirtualRegistersActive;
 
@@ -493,6 +495,64 @@ struct CColoringNode *select_ready_coloring_node(struct CColoringNode *list, UIn
     return best;
 }
 
+/* What-if instrumentation (not part of mwcceppc.exe), see compiler/Whatif.h: ranks the ready instructions by asking
+ * select_ready_coloring_node again with the better ones excluded, records the pick, and returns the one to schedule. */
+#define WHATIF_SCHED_MAX 6
+static CColoringNode *Whatif_Schedule(PCodeBlock *block, CColoringNode *tail, UInt16 cycle, CColoringNode *selected)
+{
+    CColoringNode *ranked[WHATIF_SCHED_MAX];
+    CColoringNode *next;
+    const char *reason;
+    char others[1024];
+    int count;
+    int k;
+    int choice;
+    SInt32 a;
+    SInt32 b;
+
+    ranked[0] = selected;
+    count = 1;
+    while (count < WHATIF_SCHED_MAX) {
+        for (k = 0; k < count; k++)
+            ranked[k]->flag++;
+        next = select_ready_coloring_node(tail, cycle);
+        for (k = 0; k < count; k++)
+            ranked[k]->flag--;
+        if (next == NULL)
+            break;
+        ranked[count++] = next;
+    }
+    if (count < 2)
+        return selected;
+
+    /* Why the first beat the second, in select_ready_coloring_node's order of tests. */
+    a = CountScheduled(ranked[0]->conflicts);
+    b = CountScheduled(ranked[1]->conflicts);
+    if ((ranked[0]->latestCycle <= cycle) != (ranked[1]->latestCycle <= cycle))
+        reason = "it is on the critical path (latest start cycle reached)";
+    else if (a != b)
+        reason = "it has more dependent instructions";
+    else if (ranked[0]->height != ranked[1]->height)
+        reason = "it is higher in the dependence graph (longer path to the block's end)";
+    else if (gVirtualRegistersActive != 0 &&
+             gPCodeOpcodeDescriptors[ranked[0]->obj->opcode].rank !=
+                 gPCodeOpcodeDescriptors[ranked[1]->obj->opcode].rank)
+        reason = "its opcode ranks lower";
+    else
+        reason = "tie: it came first before scheduling";
+    others[0] = 0;
+    for (k = 1; k < count; k++) {
+        if (strlen(others) + 300 > sizeof(others))
+            break;
+        strcat(others, k == 1 ? "" : " | ");
+        strcat(others, Whatif_Instr(ranked[k]->obj));
+    }
+    choice = Whatif_Decide("sched", count - 1, "%s, cycle %d: %s first, before %s; because %s",
+                           gVirtualRegistersActive ? "before colouring" : "after colouring", cycle,
+                           Whatif_Instr(ranked[0]->obj), others, reason);
+    return ranked[choice];
+}
+
 void schedule_block(PCodeBlock *function)
 {
     CColoringNode *cursor;
@@ -543,6 +603,8 @@ void schedule_block(PCodeBlock *function)
             selected = select_ready_coloring_node(tail, iteration);
             if (selected == NULL)
                 break;
+            if (Whatif_Active())
+                selected = Whatif_Schedule(function, tail, iteration, selected);
             selectedObject = selected->obj;
             if (selected->conflicts != NULL) {
                 for (conflict = selected->conflicts; conflict != NULL; conflict = conflict->next) {

@@ -20,6 +20,7 @@
 #include "compiler/PCode.h"
 #include "compiler/PCodeUtilities.h"
 #include "compiler/Registers.h"
+#include "compiler/Whatif.h"
 
 struct CodeMotionObjectNode *gCodeMotionAllocationList_005870fc;
 struct CodeMotionEntry *code_motion_entries;
@@ -1111,14 +1112,16 @@ void move_instructions_to_preheader(Loop *node)
                     continue;
                 if (instruction->operand_count == 0)
                     continue;
-                if ((instruction->flags & 0x00020460) == 0 &&
-                    is_loop_invariant(instruction, node, available_definitions, 0, 0) != 0 &&
-                    CodeMotion_CanMove524d90(instruction, node)) {
-                    move_instruction_to_preheader(instruction, node);
-                    changed = 1;
-                } else if (fn_00525fc0(instruction, node, available_definitions) != 0) {
-                    move_instruction_to_preheader(instruction, node);
-                    changed = 1;
+                if (((instruction->flags & 0x00020460) == 0 &&
+                     is_loop_invariant(instruction, node, available_definitions, 0, 0) != 0 &&
+                     CodeMotion_CanMove524d90(instruction, node)) ||
+                    fn_00525fc0(instruction, node, available_definitions) != 0) {
+                    if (!(Whatif_Active() &&
+                          Whatif_DecideOnce("hoist", instruction, 1, "%s: loop-invariant, moved before the loop",
+                                            Whatif_Instr(instruction)))) {
+                        move_instruction_to_preheader(instruction, node);
+                        changed = 1;
+                    }
                 }
                 for (entry = &code_motion_entries[definition_index = instruction->useStart];
                      definition_index < codeMotionEntryCount && entry->instruction == instruction;

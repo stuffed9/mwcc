@@ -1,6 +1,7 @@
 #define CERROR_FILE "IroCSE.c"
 #include "compiler/common.h"
 #include "compiler/IroCSE.h"
+#include "compiler/Whatif.h"
 #include "compiler/enode.h"
 #include "compiler/objects.h"
 #include "compiler/scopes.h"
@@ -1092,6 +1093,10 @@ void IRO_CommonSubs(void)
                     if (cse->linear != stmt && cse->use == NULL && (cse->index >> 5) < availableExpressions->size &&
                         (availableExpressions->bits[cse->index >> 5] & (1 << cse->index)) != 0 &&
                         IroUtil_LinearConstantTreesSame(stmt, cse->linear) != 0) {
+                        if (Whatif_Active() &&
+                            Whatif_DecideOnce("cse", stmt, 1, "line %d: %s reuses the value computed at line %d",
+                                          Whatif_Line(stmt), Whatif_Linear(stmt), Whatif_Line(cse->linear)))
+                            break;
                         IroUtil_VisitLinearTree(stmt, (void (*)(IROLinear *, int))fn_0044e360);
                         stmt->flags |= 8;
                         stmt->expr->use = cse;

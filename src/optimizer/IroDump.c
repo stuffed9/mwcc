@@ -1,5 +1,7 @@
 #define CERROR_FILE "unknown.c"
 #include "compiler/common.h"
+#include <string.h>
+#include <stdlib.h>
 #include "compiler/IroDump.h"
 #include "compiler/enode.h"
 #include "compiler/objects.h"
@@ -579,4 +581,494 @@ unsigned int IroDump_IsType1NodeType50(IROLinear *linear)
     if (linear->type == IROLinearOperand && linear->u.node->type == 50U)
         return 1U;
     return 0U;
+}
+
+/* ---- What-if instrumentation (not part of mwcceppc.exe), see compiler/Whatif.h ---- */
+
+#include "compiler/Whatif.h"
+#include "compiler/PCodeListing.h"
+#include "compiler/InlineAsmPPC.h"
+
+#define WHATIF_MAX_KINDS 16
+
+static int whatif_initialized;
+static FILE *whatif_out;
+static char *whatif_flips;
+static const char *whatif_kinds[WHATIF_MAX_KINDS];
+static int whatif_counts[WHATIF_MAX_KINDS];
+static Object *whatif_function;
+
+/* Decisions that a pass may ask again about the same thing (a hoist refused is offered again on the next sweep). */
+#define WHATIF_MAX_ONCE 4096
+static struct {
+    const char *kind;
+    void *key;
+    int choice;
+} whatif_once[WHATIF_MAX_ONCE];
+static int whatif_once_count;
+
+#define WHATIF_LINE_BITS 16
+static struct {
+    PCodeInstruction *instr;
+    int line;
+} whatif_lines[1 << WHATIF_LINE_BITS];
+
+static void Whatif_Init(void)
+{
+    char *value;
+
+    whatif_initialized = 1;
+    whatif_flips = getenv("MWCC_WHATIF_FLIP");
+    value = getenv("MWCC_WHATIF_OUT");
+    if (value != NULL && *value)
+        whatif_out = fopen(value, "ab");
+}
+
+int Whatif_Active(void)
+{
+    if (!whatif_initialized)
+        Whatif_Init();
+    if (!explain_active || (whatif_out == NULL && whatif_flips == NULL))
+        return 0;
+    if (whatif_function != data_005875b8) {
+        /* A new function: number its decisions from 1. */
+        whatif_function = data_005875b8;
+        memset(whatif_counts, 0, sizeof(whatif_counts));
+        memset(whatif_lines, 0, sizeof(whatif_lines));
+        whatif_once_count = 0;
+    }
+    return 1;
+}
+
+/* The source line of each instruction that code generation emitted, in an open-addressing table keyed by address. */
+static unsigned int Whatif_Hash(PCodeInstruction *instr)
+{
+    return ((unsigned int)instr >> 3) * 2654435761U >> (32 - WHATIF_LINE_BITS);
+}
+
+void Whatif_NoteInstr(PCodeInstruction *instr, int line)
+{
+    unsigned int i;
+    int probes;
+
+    if (line <= 0 || !Whatif_Active())
+        return;
+    i = Whatif_Hash(instr);
+    for (probes = 0; probes < 64; probes++) {
+        if (whatif_lines[i].instr == instr)
+            return;
+        if (whatif_lines[i].instr == NULL) {
+            whatif_lines[i].instr = instr;
+            whatif_lines[i].line = line;
+            return;
+        }
+        i = (i + 1) & ((1 << WHATIF_LINE_BITS) - 1);
+    }
+}
+
+int Whatif_InstrLine(PCodeInstruction *instr)
+{
+    unsigned int i;
+    int probes;
+
+    i = Whatif_Hash(instr);
+    for (probes = 0; probes < 64; probes++) {
+        if (whatif_lines[i].instr == instr)
+            return whatif_lines[i].line;
+        if (whatif_lines[i].instr == NULL)
+            return 0;
+        i = (i + 1) & ((1 << WHATIF_LINE_BITS) - 1);
+    }
+    return 0;
+}
+
+/* Reads a decimal number at *P and moves *P past it. */
+static int Whatif_Number(const char **p)
+{
+    int value = 0;
+
+    while (**p >= '0' && **p <= '9') {
+        value = value * 10 + (**p - '0');
+        (*p)++;
+    }
+    return value;
+}
+
+/* The alternative that MWCC_WHATIF_FLIP asks for at KIND#N, or 0. */
+static int Whatif_Flip(const char *kind, int n)
+{
+    const char *p;
+    const char *end;
+    size_t length;
+    int number;
+
+    if (whatif_flips == NULL)
+        return 0;
+    length = strlen(kind);
+    for (p = whatif_flips; *p;) {
+        if (strncmp(p, kind, length) == 0 && p[length] == '#') {
+            end = p + length + 1;
+            number = Whatif_Number(&end);
+            if (number == n) {
+                if (*end == ':') {
+                    end++;
+                    return Whatif_Number(&end);
+                }
+                return 1;
+            }
+        }
+        while (*p && *p != ',')
+            p++;
+        if (*p == ',')
+            p++;
+    }
+    return 0;
+}
+
+static int Whatif_DecideArgs(const char *kind, int alternatives, const char *format, char *args)
+{
+    int i;
+    int n;
+    int choice;
+
+    for (i = 0; i < WHATIF_MAX_KINDS && whatif_kinds[i] != NULL; i++) {
+        if (strcmp(whatif_kinds[i], kind) == 0)
+            break;
+    }
+    if (i == WHATIF_MAX_KINDS)
+        return 0;
+    whatif_kinds[i] = kind;
+    n = ++whatif_counts[i];
+    choice = Whatif_Flip(kind, n);
+    if (choice > alternatives)
+        choice = 0;
+    if (whatif_out != NULL) {
+        fprintf(whatif_out, "%s#%d %d/%d: ", kind, n, choice, alternatives);
+        vfprintf(whatif_out, format, args);
+        fputc('\n', whatif_out);
+        fflush(whatif_out);
+    }
+    return choice;
+}
+
+int Whatif_Decide(const char *kind, int alternatives, const char *format, ...)
+{
+    if (alternatives <= 0 || !Whatif_Active())
+        return 0;
+    return Whatif_DecideArgs(kind, alternatives, format, (char *)&format + sizeof(format));
+}
+
+int Whatif_DecideOnce(const char *kind, void *key, int alternatives, const char *format, ...)
+{
+    int i;
+    int choice;
+
+    if (alternatives <= 0 || !Whatif_Active())
+        return 0;
+    for (i = 0; i < whatif_once_count; i++) {
+        if (whatif_once[i].key == key && whatif_once[i].kind == kind)
+            return whatif_once[i].choice;
+    }
+    choice = Whatif_DecideArgs(kind, alternatives, format, (char *)&format + sizeof(format));
+    if (whatif_once_count < WHATIF_MAX_ONCE) {
+        whatif_once[whatif_once_count].kind = kind;
+        whatif_once[whatif_once_count].key = key;
+        whatif_once[whatif_once_count].choice = choice;
+        whatif_once_count++;
+    }
+    return choice;
+}
+
+int Whatif_Line(IROLinear *node)
+{
+    if (node == NULL || node->stmt == NULL)
+        return 0;
+    return node->stmt->sourceoffset;
+}
+
+static const char *Whatif_TypeName(Type *type)
+{
+    static char buffer[16];
+
+    if (type == NULL)
+        return "?";
+    if (type->type == TYPEFLOAT)
+        return type->size == 4 ? "f32" : "f64";
+    if (type->type == TYPEPOINTER)
+        return "ptr";
+    if (type->type == TYPEINT) {
+        switch (((TypeIntegral *)type)->integral) {
+            case IT_BOOL:
+                return "bool";
+            case IT_CHAR:
+            case IT_SCHAR:
+                return "s8";
+            case IT_UCHAR:
+                return "u8";
+            case IT_SHORT:
+                return "s16";
+            case IT_USHORT:
+                return "u16";
+            case IT_INT:
+            case IT_LONG:
+                return "s32";
+            case IT_UINT:
+            case IT_ULONG:
+                return "u32";
+            case IT_LONGLONG:
+                return "s64";
+            case IT_ULONGLONG:
+                return "u64";
+        }
+    }
+    sprintf(buffer, "type%d:%ld", type->type, (long)type->size);
+    return buffer;
+}
+
+static const char *Whatif_BinaryOp(int nodetype)
+{
+    switch (nodetype) {
+        case EMUL:
+        case EMULV:
+            return "*";
+        case EDIV:
+            return "/";
+        case EMODULO:
+        case EPMODULO:
+            return "%";
+        case EADD:
+        case EADDV:
+            return "+";
+        case ESUB:
+        case ESUBV:
+            return "-";
+        case ESHL:
+            return "<<";
+        case ESHR:
+            return ">>";
+        case ELESS:
+            return "<";
+        case EGREATER:
+            return ">";
+        case ELESSEQU:
+            return "<=";
+        case EGREATEREQU:
+            return ">=";
+        case EEQU:
+            return "==";
+        case ENOTEQU:
+            return "!=";
+        case EAND:
+            return "&";
+        case EXOR:
+            return "^";
+        case EOR:
+            return "|";
+        case ELAND:
+            return "&&";
+        case ELOR:
+            return "||";
+        case EASS:
+            return "=";
+        case EMULASS:
+            return "*=";
+        case EDIVASS:
+            return "/=";
+        case EMODASS:
+            return "%=";
+        case EADDASS:
+            return "+=";
+        case ESUBASS:
+            return "-=";
+        case ESHLASS:
+            return "<<=";
+        case ESHRASS:
+            return ">>=";
+        case EANDASS:
+            return "&=";
+        case EXORASS:
+            return "^=";
+        case EORASS:
+            return "|=";
+        case ECOMMA:
+            return ",";
+    }
+    return NULL;
+}
+
+/* Appends TEXT to the buffer, keeping it terminated. */
+static void Whatif_Put(char *buffer, int size, const char *text)
+{
+    int used = (int)strlen(buffer);
+
+    if (used < size - 1) {
+        strncpy(buffer + used, text, size - 1 - used);
+        buffer[size - 1] = 0;
+    }
+}
+
+static void Whatif_Format(IROLinear *node, char *buffer, int size, int depth)
+{
+    char text[64];
+    const char *op;
+    ENode *operand;
+    IROLinear *address;
+    IROLinear *base;
+    int i;
+
+    if (node == NULL) {
+        Whatif_Put(buffer, size, "?");
+        return;
+    }
+    if (depth > 12) {
+        Whatif_Put(buffer, size, "...");
+        return;
+    }
+    switch (node->type) {
+        case IROLinearOperand:
+            operand = node->u.node;
+            switch (operand->type) {
+                case EOBJREF:
+                    Whatif_Put(buffer, size, "&");
+                    Whatif_Put(buffer, size, Explain_ObjectName(operand->data.objref));
+                    return;
+                case EINTCONST:
+                    CInt64_PrintDec(text, operand->data.intval);
+                    Whatif_Put(buffer, size, text);
+                    return;
+                case EFLOATCONST:
+                    sprintf(text, "%gf", operand->data.floatval.data.value);
+                    Whatif_Put(buffer, size, text);
+                    return;
+                case ESTRINGCONST:
+                    Whatif_Put(buffer, size, "\"...\"");
+                    return;
+            }
+            sprintf(text, "operand%d", operand->type);
+            Whatif_Put(buffer, size, text);
+            return;
+        case IROLinearOp1Arg:
+            address = node->u.monadic;
+            switch (node->nodetype) {
+                case EINDIRECT:
+                    /* A variable, a member at a constant offset, or a load through a pointer. */
+                    if (address->type == IROLinearOperand && address->u.node->type == EOBJREF) {
+                        Whatif_Put(buffer, size, Explain_ObjectName(address->u.node->data.objref));
+                        return;
+                    }
+                    if (address->type == IROLinearOp2Arg && address->nodetype == EADD &&
+                        address->u.diadic.right->type == IROLinearOperand &&
+                        address->u.diadic.right->u.node->type == EINTCONST) {
+                        base = address->u.diadic.left;
+                        sprintf(text, "0x%lX", (unsigned long)address->u.diadic.right->u.node->data.intval.lo);
+                        if (base->type == IROLinearOperand && base->u.node->type == EOBJREF) {
+                            Whatif_Put(buffer, size, Explain_ObjectName(base->u.node->data.objref));
+                            Whatif_Put(buffer, size, ".");
+                        } else {
+                            Whatif_Format(base, buffer, size, depth + 1);
+                            Whatif_Put(buffer, size, "->");
+                        }
+                        Whatif_Put(buffer, size, text);
+                        return;
+                    }
+                    Whatif_Put(buffer, size, "*(");
+                    Whatif_Format(address, buffer, size, depth + 1);
+                    Whatif_Put(buffer, size, ")");
+                    return;
+                case ETYPCON:
+                    Whatif_Put(buffer, size, "(");
+                    Whatif_Put(buffer, size, Whatif_TypeName(node->rtype));
+                    Whatif_Put(buffer, size, ")");
+                    break;
+                case EMONMIN:
+                    Whatif_Put(buffer, size, "-");
+                    break;
+                case EBINNOT:
+                    Whatif_Put(buffer, size, "~");
+                    break;
+                case ELOGNOT:
+                    Whatif_Put(buffer, size, "!");
+                    break;
+                case EPREINC:
+                    Whatif_Put(buffer, size, "++");
+                    break;
+                case EPREDEC:
+                    Whatif_Put(buffer, size, "--");
+                    break;
+                case EPOSTINC:
+                case EPOSTDEC:
+                    Whatif_Format(address, buffer, size, depth + 1);
+                    Whatif_Put(buffer, size, node->nodetype == EPOSTINC ? "++" : "--");
+                    return;
+                default:
+                    sprintf(text, "op%d ", node->nodetype);
+                    Whatif_Put(buffer, size, text);
+                    break;
+            }
+            Whatif_Format(address, buffer, size, depth + 1);
+            return;
+        case IROLinearOp2Arg:
+            op = Whatif_BinaryOp(node->nodetype);
+            if (depth > 0)
+                Whatif_Put(buffer, size, "(");
+            Whatif_Format(node->u.diadic.left, buffer, size, depth + 1);
+            if (op != NULL) {
+                Whatif_Put(buffer, size, " ");
+                Whatif_Put(buffer, size, op);
+                Whatif_Put(buffer, size, " ");
+            } else {
+                sprintf(text, " op%d ", node->nodetype);
+                Whatif_Put(buffer, size, text);
+            }
+            Whatif_Format(node->u.diadic.right, buffer, size, depth + 1);
+            if (depth > 0)
+                Whatif_Put(buffer, size, ")");
+            return;
+        case IROLinearFunccall:
+            Whatif_Format(node->u.funccall.callee, buffer, size, depth + 1);
+            Whatif_Put(buffer, size, "(");
+            for (i = 0; i < node->u.funccall.argCount; i++) {
+                if (i)
+                    Whatif_Put(buffer, size, ", ");
+                Whatif_Format(node->u.funccall.args[i], buffer, size, depth + 1);
+            }
+            Whatif_Put(buffer, size, ")");
+            return;
+    }
+    sprintf(text, "node%d", node->type);
+    Whatif_Put(buffer, size, text);
+}
+
+const char *Whatif_Linear(IROLinear *node)
+{
+    static char buffers[4][256];
+    static int next;
+    char *buffer = buffers[next++ & 3];
+
+    buffer[0] = 0;
+    Whatif_Format(node, buffer, sizeof(buffers[0]), 0);
+    return buffer;
+}
+
+const char *Whatif_Instr(PCodeInstruction *instr)
+{
+    static char buffers[4][320];
+    static int next;
+    char *buffer = buffers[next++ & 3];
+
+    int line = Whatif_InstrLine(instr);
+
+    char *comment;
+
+    sprintf(buffer, "%s ", gPCodeOpcodeDescriptors[instr->opcode].mnemonic);
+    fn_004c4bf0(instr, buffer + strlen(buffer));
+    /* Drop the listing's flag comments ("; fIsConst"). */
+    if ((comment = strchr(buffer, ';')) != NULL) {
+        while (comment > buffer && comment[-1] == ' ')
+            comment--;
+        *comment = 0;
+    }
+    if (line > 0)
+        sprintf(buffer + strlen(buffer), " (line %d)", line);
+    return buffer;
 }

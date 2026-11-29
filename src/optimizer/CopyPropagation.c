@@ -15,6 +15,7 @@
 #include "compiler/InterferenceGraph.h"
 #include "compiler/LoopDetection.h"
 #include "compiler/PCode.h"
+#include "compiler/Whatif.h"
 
 struct CopyPropagationBitSets *copyPropagationBitSets;
 UInt32 *block_copy_counts;
@@ -375,6 +376,17 @@ void COpt_CopyPropagation(SInt32 mode)
                 propagate = 0;
             } else {
                 propagate = CanPropagateCopy(copyIndex, code_motion_records[copyIndex].list);
+            }
+            if (propagate && Whatif_Active()) {
+                /* Only where CopyPropagation_ReplaceRegisterUses will act. */
+                PCodeInstruction *copy = code_motion_records[copyIndex].node;
+                int source = copy->operandData.operands[0].value.reg;
+                int replacement = copy->operandData.operands[1].value.reg;
+                if (!(source >= 32 && source <= gInitialObjectGPRLast) &&
+                    !(copy_propagation_mode == 0 && replacement < 32) &&
+                    Whatif_DecideOnce("bcopy", copy, 1, "%s: its uses read the source instead, and the copy is removed",
+                                  Whatif_Instr(copy)))
+                    propagate = 0;
             }
             if (propagate)
                 CopyPropagation_ReplaceRegisterUses(copyIndex);

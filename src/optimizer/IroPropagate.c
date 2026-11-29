@@ -1,6 +1,7 @@
 #define CERROR_FILE "IroPropagate.c"
 #include "compiler/common.h"
 #include "compiler/IroPropagate.h"
+#include "compiler/Whatif.h"
 #include "compiler/IroRangePropagation.h"
 #include "compiler/CInt64.h"
 #include "compiler/enode.h"
@@ -266,6 +267,14 @@ void IRO_CopyAndConstantPropagation(void)
                             continue;
                         if (block->loopdepth > node->block->loopdepth)
                             continue;
+                        if (Whatif_Active() &&
+                            ((node->value->type == IROLinearOperand &&
+                              IroUtil_IsTypeSame(instruction->rtype, node->node->u.diadic.left->rtype) != 0) ||
+                             (node->object != NULL && IroUtil_IsTypeSame(instruction->rtype, node->node->rtype) != 0)) &&
+                            Whatif_DecideOnce("copyprop", instruction, 1, "line %d: %s replaced by %s, from the assignment at line %d",
+                                          Whatif_Line(instruction), Whatif_Linear(instruction),
+                                          Whatif_Linear(node->value), Whatif_Line(node->node)))
+                            break;
                         if (node->value->type == IROLinearOperand &&
                             IroUtil_IsTypeSame(instruction->rtype, node->node->u.diadic.left->rtype) != 0) {
                             constant = IrOptimizer_NewENode(node->value->u.node->type);
@@ -459,6 +468,19 @@ void IroPropagate_PropagateExpressions(void)
                             (matchingCandidate->index >> 5) < availableExpressions->size &&
                             (1 << matchingCandidate->index &
                              availableExpressions->bits[matchingCandidate->index >> 5]) != 0) {
+                            if (Whatif_Active() &&
+                                ((matchingCandidate->value->type == IROLinearOperand &&
+                                  IroUtil_IsTypeSame(currentNode->rtype,
+                                                     matchingCandidate->node->u.diadic.left->rtype) != 0) ||
+                                 (IroUtil_IsTypeSame(currentNode->rtype, matchingCandidate->node->rtype) != 0 &&
+                                  (IroDump_GetObjRef(matchingCandidate->value) != NULL ||
+                                   matchingCandidate->uses == 1))) &&
+                                Whatif_DecideOnce("exprprop", currentNode, 1,
+                                              "line %d: %s replaced by %s, from the assignment at line %d",
+                                              Whatif_Line(currentNode), Whatif_Linear(currentNode),
+                                              Whatif_Linear(matchingCandidate->value),
+                                              Whatif_Line(matchingCandidate->node)))
+                                break;
                             if (matchingCandidate->value->type == IROLinearOperand &&
                                 IroUtil_IsTypeSame(currentNode->rtype, matchingCandidate->node->u.diadic.left->rtype) !=
                                     0) {

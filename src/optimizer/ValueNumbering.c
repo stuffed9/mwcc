@@ -1,6 +1,7 @@
 #define CERROR_FILE "ValueNumbering.c"
 #include "compiler/common.h"
 #include "compiler/ValueNumbering.h"
+#include "compiler/Whatif.h"
 #include "compiler/enode.h"
 #include "compiler/objects.h"
 #include "compiler/scopes.h"
@@ -824,7 +825,10 @@ void value_number_instruction(PCodeInstruction *instruction)
         next_value_index = next_value_index + 1;
     } else {
         PCodeOperand matchingOperand;
-        if (find_matching_value_signature(instruction, &matchingOperand) != 0) {
+        if (find_matching_value_signature(instruction, &matchingOperand) != 0 && !(Whatif_Active() && Whatif_DecideOnce("vn", instruction, 1, "%s removed: the value is already in %s%d",
+                                     Whatif_Instr(instruction),
+                                     matchingOperand.kind == PCOp_FPR ? "f" : matchingOperand.kind == PCOp_GPR ? "r" : "cr",
+                                     matchingOperand.value.reg))) {
             RegisterValueState *matchingState, *destinationState;
             switch (destination->kind) {
                 case PCOp_GPR:
@@ -926,7 +930,10 @@ void fn_0051ee40(PCodeInstruction *instruction)
     PCodeOperand matchingOperand;
     PCodeOperand *destination = &instruction->operandData.operands[0];
 
-    if (find_matching_value_signature(instruction, &matchingOperand)) {
+    if (find_matching_value_signature(instruction, &matchingOperand) && !(Whatif_Active() && Whatif_DecideOnce("vn", instruction, 1, "%s removed: the value is already in %s%d",
+                                     Whatif_Instr(instruction),
+                                     matchingOperand.kind == PCOp_FPR ? "f" : matchingOperand.kind == PCOp_GPR ? "r" : "cr",
+                                     matchingOperand.value.reg))) {
         RegisterValueState *matchingState;
         RegisterValueState *destinationState;
 
