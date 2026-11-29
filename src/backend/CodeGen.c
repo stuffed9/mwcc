@@ -862,6 +862,7 @@ void allocate_registers_and_local_slots(void)
         CodeGen_EnumerateArgumentRegisters(bind_object_register);
     if (gUseVirtualRegisterNumbers_00587f00 != 0) {
         allocate_object_registers();
+        Explain_RegisterNumbers();
     } else {
         allocate_saved_gprs();
         if (copts.operandsDebug == 0)
@@ -1430,6 +1431,7 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
         previousStatement = entry;
     }
     Registers_CheckpointCoalesceWindow();
+    Explain_TagStatement(0);
     for (statement = statementList->next; statement != NULL; statement = statement->next) {
         gCurrentStatement = statement;
         switch (statement->type) {
@@ -1541,6 +1543,7 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
                 CError_FATAL(1872);
                 break;
         }
+        Explain_TagStatement(statement->sourceoffset);
         Registers_UpdateCoalesceWindow();
     }
     Registers_CloseCoalesceWindow();

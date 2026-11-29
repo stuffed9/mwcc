@@ -898,3 +898,13 @@ void Coloring_ResetVRColors(void)
     gVRSaveSpan = gSaveSpan;
     memcpy(gUsedPhysicalVR, gSavedUsedPhysicalRegisters, 32);
 }
+
+/* Not part of mwcceppc.exe: lets the explain instrumentation (Explain.h) read which physical registers are taken. */
+const unsigned char *Registers_UsedPhysical(int reg_class)
+{
+    if (reg_class == 0)
+        return gUsedPhysicalGPR;
+    if (reg_class == 1)
+        return gUsedPhysicalFPR;
+    return gUsedPhysicalVR;
+}

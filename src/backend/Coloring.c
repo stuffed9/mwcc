@@ -458,7 +458,7 @@ void Coloring_AllocateRegisters(Object *function)
         SpillCode_BuildInterference(function, 0, gUsedVirtualRegistersGPR);
         Coloring_SetupGPRs();
         spill = 0;
-        Explain_DumpGraph(0, gUsedVirtualRegistersGPR, Registers_AvailableGPRs());
+        Explain_DumpGraph(0, gUsedVirtualRegistersGPR, Registers_AvailableGPRs(), gColoringRegisterCount);
         explain_stack = Coloring_SimplifyGraph(0, Registers_AvailableGPRs(), gUsedVirtualRegistersGPR);
         Explain_DumpStack(explain_stack);
         if (Coloring_SelectColors(0, explain_stack) == 0)
@@ -483,7 +483,7 @@ void Coloring_AllocateRegisters(Object *function)
         SpillCode_BuildInterference(function, 1, gUsedVirtualRegistersFPR);
         Coloring_SetupFPRs();
         spill = 0;
-        Explain_DumpGraph(1, gUsedVirtualRegistersFPR, Registers_AvailableFPRs());
+        Explain_DumpGraph(1, gUsedVirtualRegistersFPR, Registers_AvailableFPRs(), gColoringRegisterCount);
         explain_stack = Coloring_SimplifyGraph(1, Registers_AvailableFPRs(), gUsedVirtualRegistersFPR);
         Explain_DumpStack(explain_stack);
         if (Coloring_SelectColors(1, explain_stack) == 0)

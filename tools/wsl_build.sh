@@ -22,8 +22,9 @@ cd "$DST"
 if [ ! -f build.ninja ] || ! grep -q "$VERSION" build.ninja; then
     python3 configure.py --version "$VERSION" || exit 1
 fi
-ninja "build/$VERSION/mwcceppc.exe" 2>&1 | grep -v "tools/link.py" | grep -E "rror|arning|MWCC|LINK|SHA-1|bytes, not|^#"
 EXE="$DST/build/$VERSION/mwcceppc.exe"
+rm -f "$EXE"  # so that a failed compile does not leave the previous exe looking like a fresh build
+ninja "build/$VERSION/mwcceppc.exe" 2>&1 | grep -v "tools/link.py" | grep -E "rror|arning|MWCC|LINK|SHA-1|bytes, not|^#"
 [ -f "$EXE" ] || { echo "no exe built"; exit 1; }
 echo "built: $EXE ($(stat -c %s "$EXE") bytes)"
 if [ $# -ge 1 ]; then
