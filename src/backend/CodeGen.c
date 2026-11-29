@@ -1365,14 +1365,19 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
     Exceptions_Reset();
     data_0058802c = newlabel();
     return_label = data_0058802c;
+    explain_statement_stage = "BEFORE IR OPTIMIZER";
     if (EXPLAIN_LISTING)
         fn_004be830(statements, functionObject);
+    if (explain_active && explain_ir_level > 0)
+        fprintf(explain_out, "\n=== IR OPTIMIZER ===\n");
     statementList = DumpIR_OptimizeStatements(functionObject, statements);
+    explain_statement_stage = "AFTER IR OPTIMIZER";
     if (EXPLAIN_LISTING)
         fn_004be830(statementList, functionObject);
     Operands_ClearTrailingObjectInfo();
     Registers_InitRegisterState();
     fn_0049d420(statementList);
+    explain_statement_stage = "BEFORE CODE GENERATION";
     if (EXPLAIN_LISTING)
         fn_004be830(statementList, functionObject);
     if (copts.profile)

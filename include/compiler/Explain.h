@@ -21,6 +21,7 @@ extern "C" {
 extern int explain_active;
 extern int explain_ir_level;
 extern FILE *explain_out;
+extern const char *explain_statement_stage;
 
 #define EXPLAIN_LISTING (copts.debug_listing || explain_active)
 

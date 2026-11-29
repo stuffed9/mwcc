@@ -149,6 +149,8 @@ void fn_004be840(void)
     return;
 }
 
+const char *explain_statement_stage = "";
+
 /* Filled in for the explain instrumentation (not part of mwcceppc.exe): prints a statement list with its expression trees.
  * The original is empty; its callers pass (statements, function). */
 void fn_004be830(void *context, void *node)
@@ -161,7 +163,7 @@ void fn_004be830(void *context, void *node)
 
     if (!explain_active || data_005811b0 == NULL)
         return;
-    fprintf(data_005811b0, "\n=== STATEMENTS ===\n");
+    fprintf(data_005811b0, "\n=== STATEMENTS %s ===\n", explain_statement_stage);
     for (stmt = (Statement *)context; stmt != NULL; stmt = stmt->next) {
         fprintf(data_005811b0, "%s", stmt->type < 19 ? names[stmt->type] : "?");
         if (stmt->label != NULL)
