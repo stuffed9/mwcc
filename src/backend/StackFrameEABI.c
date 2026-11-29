@@ -20,6 +20,7 @@
 #include "compiler/PPCError.h"
 #include "compiler/Peephole.h"
 #include "compiler/Registers.h"
+#include "compiler/Explain.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -159,6 +160,7 @@ void StackFrameEABI_AllocateObjectSlot(Object *object)
     alignment = StackFrameEABI_GetTypeAlignment(object->type);
     object->u.var.uid = gStackFrameSize = (gStackFrameSize + alignment - 1) & ~(alignment - 1);
     gStackFrameSize += object->type->size;
+    Explain_Slot(object, object->type->size, alignment, object->u.var.uid);
 }
 
 static int r12_save_count(void)
@@ -238,6 +240,7 @@ void StackFrameEABI_FinalizeLayout(struct PCodeBlock *function)
     if (stack_frame_size > 32767)
         CError_FatalError(ERR_LOCAL_DATA_32K);
     eabi_stack_frame_size = stack_frame_size;
+    Explain_FrameLayout();
 }
 
 void StackFrameEABI_GeneratePrologueEpilogue(PCodeBlock *block, int prologueFlags, int epilogueFlags)

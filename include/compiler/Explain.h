@@ -1,0 +1,48 @@
+#ifndef COMPILER_EXPLAIN_H
+#define COMPILER_EXPLAIN_H
+
+/* Not part of mwcceppc.exe: instrumentation that explains the code generation of chosen functions.
+ *
+ * MWCC_EXPLAIN      function names, separated by commas, or * for every function
+ * MWCC_EXPLAIN_OUT  the file to append the report to (default mwcc_explain.txt)
+ * MWCC_EXPLAIN_IR   0: no optimizer IR; 1 (default): the IR optimizer's messages and the statements before and after it;
+ *                   2: also the IR flowgraph after every IR pass
+ *
+ * Nothing here may change what the compiler generates: it only reads the compiler's state. copts.debug_listing is not
+ * set, because one of its gates in GlobalOptimizer.c runs an extra constant propagation. */
+
+#include "compiler/common.h"
+#include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+extern int explain_active;
+extern int explain_ir_level;
+extern FILE *explain_out;
+
+#define EXPLAIN_LISTING (copts.debug_listing || explain_active)
+
+extern void Explain_BeginFunction(Object *function);
+extern void Explain_EndFunction(void);
+extern const char *Explain_ObjectName(Object *object);
+extern const char *Explain_ClassName(int reg_class);
+extern void Explain_ListBlocks(const char *stage);
+extern void Explain_DumpGraph(int reg_class, int register_count, int available);
+extern void Explain_DumpStack(struct InterferenceNode *stack);
+extern void Explain_SelectNode(int reg_class, struct InterferenceNode *node, unsigned int colors, int claimed);
+extern void Explain_DumpAssignments(int reg_class, int register_count);
+extern void Explain_CoalesceWindow(int reg_class, int first, int last);
+extern void Explain_Copy(PCodeInstruction *instr, int dest, int src, int dest_root, int src_root, const char *result);
+extern void Explain_Slot(Object *object, int size, int alignment, int offset);
+extern void Explain_FrameLayout(void);
+
+extern void IroDump_SetOutput(FILE *file, int enabled);
+extern void DumpIR_SetOutput(FILE *file);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

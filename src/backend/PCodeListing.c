@@ -9,8 +9,15 @@
 #include "compiler/CMangler.h"
 #include "compiler/CPrec.h"
 #include "compiler/PCode.h"
+#include "compiler/Explain.h"
+#include "compiler/Coloring.h"
+#include "compiler/InterferenceGraph.h"
+#include "compiler/InlineAsmPPC.h"
+#include "compiler/StackFrameEABI.h"
+#include "compiler/Registers.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* The condition register bits, and the condition each BO field value tests. */
 static char *data_005621b0[4] = {"lt", "gt", "eq", "un"};
@@ -1123,7 +1130,7 @@ void fn_004c4be0(void)
 
 void fn_004c4bd0(const char *function_name, const char *stage)
 {
-    return;
+    Explain_ListBlocks(stage);
 }
 
 void fn_004c4bc0(const char *format, int register_count)
@@ -1211,4 +1218,337 @@ static void formatflags(char *buf, UInt32 flags)
     }
     if (!*buf)
         strcpy(buf, "no_flags");
+}
+
+/* ---- Explain instrumentation (not part of mwcceppc.exe), see compiler/Explain.h ---- */
+
+int explain_active;
+int explain_ir_level = 1;
+FILE *explain_out;
+static int explain_initialized;
+static char *explain_names;
+
+#define EXPLAIN_MAX_SLOTS 1024
+static Object *explain_slots[EXPLAIN_MAX_SLOTS];
+static int explain_slot_count;
+
+static int Explain_NameMatches(const char *name)
+{
+    const char *p;
+    const char *n;
+
+    if (explain_names == NULL || name == NULL)
+        return 0;
+    if (explain_names[0] == '*' && explain_names[1] == 0)
+        return 1;
+    p = explain_names;
+    while (*p) {
+        n = name;
+        while (*p && *p != ',' && *p == *n) {
+            p++;
+            n++;
+        }
+        if ((*p == 0 || *p == ',') && *n == 0)
+            return 1;
+        while (*p && *p != ',')
+            p++;
+        if (*p == ',')
+            p++;
+    }
+    return 0;
+}
+
+void Explain_BeginFunction(Object *function)
+{
+    char *value;
+
+    if (!explain_initialized) {
+        explain_initialized = 1;
+        explain_names = getenv("MWCC_EXPLAIN");
+        value = getenv("MWCC_EXPLAIN_IR");
+        if (value != NULL && value[0] >= '0' && value[0] <= '9')
+            explain_ir_level = value[0] - '0';
+    }
+    explain_active = 0;
+    explain_slot_count = 0;
+    if (function != NULL && function->name != NULL && Explain_NameMatches(function->name->name)) {
+        if (explain_out == NULL) {
+            value = getenv("MWCC_EXPLAIN_OUT");
+            explain_out = fopen(value != NULL ? value : "mwcc_explain.txt", "ab");
+        }
+        if (explain_out != NULL) {
+            explain_active = 1;
+            fprintf(explain_out, "\n##### FUNCTION %s\n", function->name->name);
+        }
+    }
+    IroDump_SetOutput(explain_out, explain_active && explain_ir_level > 0);
+    DumpIR_SetOutput(explain_out);
+}
+
+void Explain_EndFunction(void)
+{
+    if (explain_active) {
+        fprintf(explain_out, "\n##### END\n");
+        fflush(explain_out);
+    }
+    explain_active = 0;
+    IroDump_SetOutput(explain_out, 0);
+}
+
+const char *Explain_ObjectName(Object *object)
+{
+    if (object == NULL)
+        return "-";
+    if (object->name == NULL)
+        return "?";
+    return object->name->name;
+}
+
+const char *Explain_ClassName(int reg_class)
+{
+    if (reg_class == 0)
+        return "r";
+    if (reg_class == 1)
+        return "f";
+    return "v";
+}
+
+/* After the late passes merge blocks, a successor or predecessor link can point to a block that is gone: print only
+ * links to blocks still in the list. */
+static void Explain_PrintLinks(const char *label, PCodeBlockLink *link)
+{
+    PCodeBlock *block;
+    int count;
+
+    fprintf(explain_out, " %s {", label);
+    for (count = 0; link != NULL && count < 1000; link = link->next, count++) {
+        for (block = gPCodeBlocks; block != NULL; block = block->next) {
+            if (block == link->payload.block)
+                break;
+        }
+        if (block != NULL)
+            fprintf(explain_out, " B%ld", block->index);
+        else
+            fprintf(explain_out, " ?");
+    }
+    fprintf(explain_out, " }");
+}
+
+/* The original formatter follows a label operand to its block: check that the block is still in the list. */
+static int Explain_LabelsValid(PCodeInstruction *instr)
+{
+    int i;
+    PCodeBlock *block;
+    PCodeLabel *label;
+
+    for (i = 0; i < instr->operand_count; i++) {
+        if (instr->operandData.operands[i].kind != PCOp_LABEL)
+            continue;
+        label = instr->operandData.operands[i].value.label;
+        if (label == NULL)
+            return 0;
+        for (block = gPCodeBlocks; block != NULL; block = block->next) {
+            if (block == label->target.block)
+                break;
+        }
+        if (block == NULL)
+            return 0;
+    }
+    return 1;
+}
+
+void Explain_ListBlocks(const char *stage)
+{
+    PCodeBlock *block;
+    PCodeInstruction *instr;
+    PCodeBlockLink *link;
+    char buf[640];
+    const char *mnemonic;
+    int length;
+
+    if (!explain_active)
+        return;
+    fprintf(explain_out, "\n=== PCODE %s ===\n", stage);
+    for (block = gPCodeBlocks; block != NULL; block = block->next) {
+        fprintf(explain_out, "B%ld: line %ld weight %ld", block->index, block->line, block->execution_weight);
+        Explain_PrintLinks("succ", block->successors);
+        Explain_PrintLinks("pred", block->predecessors);
+        fprintf(explain_out, "\n");
+        fflush(explain_out);
+        for (instr = block->instructions; instr != NULL; instr = instr->next) {
+            mnemonic = gPCodeOpcodeDescriptors[instr->opcode].mnemonic;
+            length = strlen(mnemonic);
+            if ((instr->flags & fRecordBit) && length > 0 && mnemonic[length - 1] != '.')
+                fprintf(explain_out, "    %08lX  %s.%*s ", (unsigned long)instr, mnemonic, length < 8 ? 7 - length : 0,
+                        "");
+            else
+                fprintf(explain_out, "    %08lX  %-8s ", (unsigned long)instr, mnemonic);
+            buf[0] = 0;
+            if (Explain_LabelsValid(instr))
+                fn_004c4bf0(instr, buf);
+            else
+                strcpy(buf, "B<removed> (label of a block that a late pass removed)");
+            fprintf(explain_out, "%s\n", buf);
+        }
+    }
+}
+
+void Explain_CoalesceWindow(int reg_class, int first, int last)
+{
+    if (!explain_active)
+        return;
+    fprintf(explain_out, "\n=== COALESCE %s: copies between two virtual registers merge only inside %s%d..%s%d ===\n",
+            Explain_ClassName(reg_class), Explain_ClassName(reg_class), first, Explain_ClassName(reg_class), last);
+}
+
+void Explain_Copy(PCodeInstruction *instr, int dest, int src, int dest_root, int src_root, const char *result)
+{
+    const char *p;
+
+    if (!explain_active)
+        return;
+    p = "r";
+    if (instr->operandData.operands[0].kind == PCOp_FPR)
+        p = "f";
+    else if (instr->operandData.operands[0].kind == PCOp_VR)
+        p = "v";
+    fprintf(explain_out, "  copy %08lX  %s%d <- %s%d (roots %s%d, %s%d): %s\n", (unsigned long)instr, p, dest, p, src,
+            p, dest_root, p, src_root, result);
+}
+
+void Explain_DumpGraph(int reg_class, int register_count, int available)
+{
+    int reg;
+    int i;
+    InterferenceNode *node;
+    const char *p;
+
+    if (!explain_active)
+        return;
+    p = Explain_ClassName(reg_class);
+    fprintf(explain_out, "\n=== INTERFERENCE %s: %d virtual registers, %d colours ===\n", p, register_count - 32,
+            available);
+    for (reg = 32; reg < register_count; reg++) {
+        node = gInterferenceGraph[reg];
+        if (node->flags & Interference_Coalesced) {
+            fprintf(explain_out, "  %s%d coalesced into %s%d\n", p, reg, p, node->physical_register);
+            continue;
+        }
+        if (node->neighbor_count == 0 && node->object == NULL) {
+            /* never used in this class */
+            continue;
+        }
+        fprintf(explain_out, "  %s%d [%s] degree %d:", p, reg, Explain_ObjectName(node->object), node->degree);
+        for (i = 0; i < node->neighbor_count; i++)
+            fprintf(explain_out, " %s%d", p, node->neighbors[i]);
+        fprintf(explain_out, "\n");
+    }
+}
+
+void Explain_DumpStack(InterferenceNode *stack)
+{
+    if (!explain_active)
+        return;
+    fprintf(explain_out, "  colouring order (first coloured first):");
+    while (stack != NULL) {
+        fprintf(explain_out, " %d", stack->virtual_register);
+        stack = stack->next;
+    }
+    fprintf(explain_out, "\n");
+}
+
+void Explain_SelectNode(int reg_class, InterferenceNode *node, unsigned int colors, int claimed)
+{
+    const char *p;
+    int i;
+    InterferenceNode *neighbor;
+    int color;
+
+    if (!explain_active)
+        return;
+    p = Explain_ClassName(reg_class);
+    if (node == NULL) {
+        fprintf(explain_out, "  colours, lowest first:");
+        for (color = 0; color < 32; color++)
+            if (colors & (1U << color))
+                fprintf(explain_out, " %s%d", p, color);
+        fprintf(explain_out, "\n");
+        return;
+    }
+    fprintf(explain_out, "  %s%d [%s]: taken", p, node->virtual_register, Explain_ObjectName(node->object));
+    for (i = 0; i < node->neighbor_count; i++) {
+        neighbor = gInterferenceGraph[node->neighbors[i]];
+        color = neighbor->physical_register;
+        if (color != -1 && color < 32 && (colors & (1U << color))) {
+            if (neighbor->virtual_register < 32)
+                fprintf(explain_out, " %s%d", p, color);
+            else
+                fprintf(explain_out, " %s%d=%s%d", p, color, p, neighbor->virtual_register);
+        }
+    }
+    if (node->flags & Interference_Spilled)
+        fprintf(explain_out, " -> SPILL\n");
+    else if (claimed)
+        fprintf(explain_out, " -> %s%d (claimed, none free)\n", p, node->physical_register);
+    else
+        fprintf(explain_out, " -> %s%d\n", p, node->physical_register);
+}
+
+void Explain_DumpAssignments(int reg_class, int register_count)
+{
+    int reg;
+    int color;
+    InterferenceNode *node;
+    const char *p;
+
+    if (!explain_active)
+        return;
+    p = Explain_ClassName(reg_class);
+    fprintf(explain_out, "  result:");
+    for (reg = 32; reg < register_count; reg++) {
+        node = gInterferenceGraph[reg];
+        if (node->neighbor_count == 0 && node->object == NULL && !(node->flags & Interference_Coalesced))
+            continue;
+        if (node->flags & Interference_Spilled) {
+            fprintf(explain_out, " %s%d=SPILLED", p, reg);
+            continue;
+        }
+        color = node->physical_register;
+        while (color >= 32) {
+            color = gInterferenceGraph[color]->physical_register;
+        }
+        if (node->object != NULL)
+            fprintf(explain_out, " %s%d[%s]=%s%d", p, reg, Explain_ObjectName(node->object), p, color);
+        else
+            fprintf(explain_out, " %s%d=%s%d", p, reg, p, color);
+    }
+    fprintf(explain_out, "\n");
+}
+
+void Explain_Slot(Object *object, int size, int alignment, int offset)
+{
+    if (!explain_active)
+        return;
+    fprintf(explain_out, "  slot %s size %d align %d -> locals+0x%X\n", Explain_ObjectName(object), size, alignment,
+            offset);
+    if (explain_slot_count < EXPLAIN_MAX_SLOTS)
+        explain_slots[explain_slot_count++] = object;
+}
+
+void Explain_FrameLayout(void)
+{
+    int i;
+    unsigned int base;
+
+    if (!explain_active)
+        return;
+    base = fn_004a9f90();
+    fprintf(explain_out, "\n=== FRAME ===\n");
+    fprintf(explain_out, "  frame size 0x%lX: linkage 0x%X, outgoing arguments 0x%X, locals 0x%lX, GPR saves %d, FPR saves %d\n",
+            stack_frame_size, data_005880cc, outgoing_argument_size, gStackFrameSize, gGPRSaveSpan, gFPRSaveSpan);
+    fprintf(explain_out, "  locals start at r1+0x%X\n", base);
+    for (i = 0; i < explain_slot_count; i++) {
+        fprintf(explain_out, "  0x%lX(r1) %s size %ld\n", base + explain_slots[i]->u.var.uid,
+                Explain_ObjectName(explain_slots[i]), explain_slots[i]->type->size);
+    }
 }

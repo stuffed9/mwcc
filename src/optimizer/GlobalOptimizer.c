@@ -15,6 +15,7 @@
 #include "compiler/StrengthReduction.h"
 #include "compiler/ValueNumbering.h"
 #include "compiler/VectorArraysToRegs.h"
+#include "compiler/Explain.h"
 
 int gCodeMotionChanged;
 SInt32 gValueNumberingChanged;
@@ -30,7 +31,7 @@ static inline void COptimizer_DumpStage(Object *function, const char *stage)
 
 static inline void COptimizer_DumpIfChanged(Object *function, int changed, const char *stage)
 {
-    if (changed && copts.debug_listing) {
+    if (changed && EXPLAIN_LISTING) {
         COptimizer_DumpStage(function, stage);
     }
 }
@@ -61,7 +62,7 @@ static inline void COptimizer_RunLoopPasses(Object *function)
         StrengthReduction_RunLoopPasses();
         if (gStrengthReductionChanged) {
             COpt_CopyPropagation(1);
-            if (copts.debug_listing) {
+            if (EXPLAIN_LISTING) {
                 COptimizer_DumpStage(function, "AFTER STRENGTH REDUCTION");
             }
         }
@@ -70,7 +71,7 @@ static inline void COptimizer_RunLoopPasses(Object *function)
         if (gLoopTransformChanged) {
             COpt_CopyPropagation(1);
             COpt_AddPropagation();
-            if (copts.debug_listing) {
+            if (EXPLAIN_LISTING) {
                 COptimizer_DumpStage(function, "AFTER LOOP TRANSFORMATIONS");
             }
         }
@@ -104,7 +105,7 @@ void COptimizer_Level3(Object *function)
             StrengthReduction_RunLoopPasses();
             if (gStrengthReductionChanged) {
                 COpt_CopyPropagation(1);
-                if (copts.debug_listing) {
+                if (EXPLAIN_LISTING) {
                     COptimizer_DumpStage(recovery_inline_5167_0, "AFTER STRENGTH REDUCTION");
                 }
             }
@@ -113,7 +114,7 @@ void COptimizer_Level3(Object *function)
             if (gLoopTransformChanged) {
                 COpt_CopyPropagation(1);
                 COpt_AddPropagation();
-                if (copts.debug_listing) {
+                if (EXPLAIN_LISTING) {
                     COptimizer_DumpStage(recovery_inline_5167_0, "AFTER LOOP TRANSFORMATIONS");
                 }
             }
@@ -126,7 +127,7 @@ void COptimizer_Level3(Object *function)
 
     COpt_ConstantPropagation();
     if (gConstantPropagationChanged) {
-        if (copts.debug_listing) {
+        if (EXPLAIN_LISTING) {
             COptimizer_DumpStage(function, "AFTER CONSTANT PROPAGATION");
         }
         COpt_LoadDeletion();
@@ -137,7 +138,7 @@ void COptimizer_Level3(Object *function)
     ValueNumbering_PerformValueNumbering(1);
     if (gValueNumberingChanged) {
         COpt_CopyPropagation(1);
-        if (copts.debug_listing) {
+        if (EXPLAIN_LISTING) {
             COptimizer_DumpStage(function, "AFTER VALUE NUMBERING 2");
         }
     }
@@ -166,7 +167,7 @@ void COptimizer_Level4(Object *function)
             StrengthReduction_RunLoopPasses();
             if (gStrengthReductionChanged) {
                 COpt_CopyPropagation(1);
-                if (copts.debug_listing) {
+                if (EXPLAIN_LISTING) {
                     COptimizer_DumpStage(recovery_inline_6220_0, "AFTER STRENGTH REDUCTION");
                 }
             }
@@ -175,7 +176,7 @@ void COptimizer_Level4(Object *function)
             if (gLoopTransformChanged) {
                 COpt_CopyPropagation(1);
                 COpt_AddPropagation();
-                if (copts.debug_listing) {
+                if (EXPLAIN_LISTING) {
                     COptimizer_DumpStage(recovery_inline_6220_0, "AFTER LOOP TRANSFORMATIONS");
                 }
             }
@@ -188,7 +189,7 @@ void COptimizer_Level4(Object *function)
 
     COpt_ConstantPropagation();
     if (gConstantPropagationChanged) {
-        if (copts.debug_listing) {
+        if (EXPLAIN_LISTING) {
             COptimizer_DumpStage(function, "AFTER CONSTANT PROPAGATION");
         }
         COpt_LoadDeletion();
@@ -207,9 +208,12 @@ void COptimizer_Level4(Object *function)
                 if (gConstantPropagationChanged) {
                     COpt_CopyPropagation(1);
                 }
-                if (copts.debug_listing) {
+                if (EXPLAIN_LISTING) {
                     COptimizer_DumpStage(function, "AFTER CONSTANT PROPAGATION 2");
                 }
+            } else if (gArrayToRegisterChanged && explain_active) {
+                /* The original gate above runs real work under copts.debug_listing: keep it, only list here. */
+                COptimizer_DumpStage(function, "AFTER ARRAY => REGISTER TRANSFORM");
             }
         }
     }
@@ -217,7 +221,7 @@ void COptimizer_Level4(Object *function)
     ValueNumbering_PerformValueNumbering(1);
     if (gValueNumberingChanged) {
         COpt_CopyPropagation(1);
-        if (copts.debug_listing) {
+        if (EXPLAIN_LISTING) {
             COptimizer_DumpStage(function, "AFTER VALUE NUMBERING 2");
         }
     }
@@ -225,7 +229,7 @@ void COptimizer_Level4(Object *function)
     if (gVectorArrayConversion && fn_0052ce10()) {
         COpt_CopyPropagation(0);
         COpt_CopyPropagation(1);
-        if (copts.debug_listing) {
+        if (EXPLAIN_LISTING) {
             COptimizer_DumpStage(function, "AFTER VECTOR ARRAY CONVERSION");
         }
     }
@@ -243,7 +247,7 @@ void COptimizer_Level4(Object *function)
     ValueNumbering_PerformValueNumbering(1);
     if (gValueNumberingChanged) {
         COpt_CopyPropagation(1);
-        if (copts.debug_listing) {
+        if (EXPLAIN_LISTING) {
             COptimizer_DumpStage(function, "AFTER VALUE NUMBERING 3");
         }
     }
@@ -253,7 +257,7 @@ void COptimizer_Optimize(Object *function)
 {
     char level;
 
-    if (copts.debug_listing) {
+    if (EXPLAIN_LISTING) {
         COptimizer_DumpStage(function, "BEFORE GLOBAL OPTIMIZATION");
     }
 

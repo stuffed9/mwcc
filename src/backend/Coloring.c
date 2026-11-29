@@ -19,6 +19,7 @@
 #include "compiler/Scheduler.h"
 #include "compiler/SpillCode.h"
 #include "compiler/StackFrameEABI.h"
+#include "compiler/Explain.h"
 
 struct InterferenceNode **gInterferenceGraph;
 
@@ -200,6 +201,9 @@ InterferenceNode *Coloring_SimplifyGraph(int allocation, int register_count, int
                 candidate = candidate->next;
             } while (candidate != NULL);
         }
+        if (explain_active)
+            fprintf(explain_out, "  no node of degree < %d left: pushed %d as a spill candidate (cost %d, degree %d)\n",
+                    register_count, node->virtual_register, node->spill_cost, node->degree);
         for (spill_neighbor_index = 0; spill_neighbor_index < node->neighbor_count; ++spill_neighbor_index) {
             gInterferenceGraph[node->neighbors[spill_neighbor_index]]->degree -= 1;
         }
@@ -258,7 +262,10 @@ int Coloring_SelectColors(int register_class, InterferenceNode *node)
         initial_colors = Coloring_VRColorMask();
     }
     colors = initial_colors;
+    Explain_SelectNode(register_class, NULL, colors, 0);
     while (node != NULL) {
+        unsigned int explain_colors = colors;
+        int explain_claimed = 0;
         available_colors = colors;
         neighbors = node->neighbors;
         neighbor_index = 0;
@@ -289,11 +296,13 @@ int Coloring_SelectColors(int register_class, InterferenceNode *node)
             if (additional_color != -1) {
                 node->physical_register = additional_color;
                 colors |= 1U << node->physical_register;
+                explain_claimed = 1;
             } else {
                 node->flags |= 1;
                 success = 0;
             }
         }
+        Explain_SelectNode(register_class, node, explain_colors, explain_claimed);
         node = node->next;
     }
     return success;
@@ -413,6 +422,7 @@ void Coloring_CommitAssignments(int reg_class, int register_count)
 void Coloring_AllocateRegisters(Object *function)
 {
     unsigned int spill;
+    InterferenceNode *explain_stack;
 
     Registers_SetupVRs();
     gColoringRegisterCount = gUsedVirtualRegistersVR;
@@ -448,9 +458,12 @@ void Coloring_AllocateRegisters(Object *function)
         SpillCode_BuildInterference(function, 0, gUsedVirtualRegistersGPR);
         Coloring_SetupGPRs();
         spill = 0;
-        if (Coloring_SelectColors(0, Coloring_SimplifyGraph(0, Registers_AvailableGPRs(), gUsedVirtualRegistersGPR)) ==
-            0)
+        Explain_DumpGraph(0, gUsedVirtualRegistersGPR, Registers_AvailableGPRs());
+        explain_stack = Coloring_SimplifyGraph(0, Registers_AvailableGPRs(), gUsedVirtualRegistersGPR);
+        Explain_DumpStack(explain_stack);
+        if (Coloring_SelectColors(0, explain_stack) == 0)
             spill = 1;
+        Explain_DumpAssignments(0, gUsedVirtualRegistersGPR);
         if (spill)
             InterferenceGraph_SpillRegisters(0, gUsedVirtualRegistersGPR);
         else
@@ -470,9 +483,12 @@ void Coloring_AllocateRegisters(Object *function)
         SpillCode_BuildInterference(function, 1, gUsedVirtualRegistersFPR);
         Coloring_SetupFPRs();
         spill = 0;
-        if (Coloring_SelectColors(1, Coloring_SimplifyGraph(1, Registers_AvailableFPRs(), gUsedVirtualRegistersFPR)) ==
-            0)
+        Explain_DumpGraph(1, gUsedVirtualRegistersFPR, Registers_AvailableFPRs());
+        explain_stack = Coloring_SimplifyGraph(1, Registers_AvailableFPRs(), gUsedVirtualRegistersFPR);
+        Explain_DumpStack(explain_stack);
+        if (Coloring_SelectColors(1, explain_stack) == 0)
             spill = 1;
+        Explain_DumpAssignments(1, gUsedVirtualRegistersFPR);
         if (spill)
             InterferenceGraph_SpillRegisters(1, gUsedVirtualRegistersFPR);
         else

@@ -40,6 +40,7 @@
 #include "compiler/Switch.h"
 #include "compiler/TOC.h"
 #include "driver/cc-eabi-ppc.h"
+#include "compiler/Explain.h"
 #include <string.h>
 
 struct CompilerLinkerOptions copts;
@@ -1341,6 +1342,7 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
     } else if (functionObject != NULL && functionObject->name != NULL) {
         cc_eabi_ppc_ReportCompilingFunction(functionObject->name->name);
     }
+    Explain_BeginFunction(functionObject);
     gStackFrameSize = 0;
     argument = ((TypeFunc *)functionObject->type)->args;
     while (argument != NULL && argument != &elipsis)
@@ -1363,15 +1365,15 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
     Exceptions_Reset();
     data_0058802c = newlabel();
     return_label = data_0058802c;
-    if (copts.debug_listing)
+    if (EXPLAIN_LISTING)
         fn_004be830(statements, functionObject);
     statementList = DumpIR_OptimizeStatements(functionObject, statements);
-    if (copts.debug_listing)
+    if (EXPLAIN_LISTING)
         fn_004be830(statementList, functionObject);
     Operands_ClearTrailingObjectInfo();
     Registers_InitRegisterState();
     fn_0049d420(statementList);
-    if (copts.debug_listing)
+    if (EXPLAIN_LISTING)
         fn_004be830(statementList, functionObject);
     if (copts.profile)
         data_00588521 = 0;
@@ -1549,30 +1551,32 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
     PCode_BuildPredecessors();
     PCode_UnlinkBlocksWithoutFlag4();
     if (copts.deleteDeadInstructions > 0 && data_00588224 == 0) {
+        Explain_ListBlocks("INITIAL CODE");
         COptimizer_Optimize(functionObject);
+        Explain_ListBlocks("AFTER PCODE OPTIMIZATION");
     } else {
         fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "INITIAL CODE");
     }
     if (copts.instructionSchedulingMode == 2) {
         if (copts.peephole)
             Peephole_MergeAdjacentBlocks(functionObject, 0);
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4bb0(COptimizer_GetFunctionObject(functionObject)->name, "BEFORE SCHEDULING");
         Scheduler_Schedule(0);
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4ba0();
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "AFTER INSTRUCTION SCHEDULING");
     }
     if (copts.peephole) {
         if (copts.instructionSchedulingMode == 0 && copts.deleteDeadInstructions > 1)
             Peephole_MergeAdjacentBlocks(functionObject, 0);
         Peephole_VisitBlocksWithMultipleInstructions(functionObject);
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "AFTER PEEPHOLE FORWARD");
     }
     Coloring_AllocateRegisters(functionObject);
-    if (copts.debug_listing)
+    if (EXPLAIN_LISTING)
         fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "AFTER REGISTER COLORING");
     for (temporaryEntry = temporary_objects; temporaryEntry != NULL; temporaryEntry = temporaryEntry->next)
         StackFrameEABI_AllocateObjectSlot(temporaryEntry->object);
@@ -1586,28 +1590,28 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
     if (copts.profile)
         PCodeUtilities_EmitObjectInstructionWithPayload(data_00587c8c, 1, 0, 0, 0);
     StackFrameEABI_MergePrologueEpilogue(gReturnBlock, 1);
-    if (copts.debug_listing)
+    if (EXPLAIN_LISTING)
         fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "AFTER GENERATING EPILOGUE, PROLOGUE");
     if (copts.peephole) {
         if (copts.instructionSchedulingMode != 0) {
             Peephole_MergeAdjacentBlocks(functionObject, 1);
-            if (copts.debug_listing)
+            if (EXPLAIN_LISTING)
                 fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "AFTER MERGING EPILOGUE, PROLOGUE");
         }
         Peephole_OptimizeBlocks(functionObject);
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "AFTER PEEPHOLE OPTIMIZATION");
     }
     if (copts.instructionSchedulingMode != 0) {
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4bb0(COptimizer_GetFunctionObject(functionObject)->name, "BEFORE SCHEDULING");
         Scheduler_Schedule(1);
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4ba0();
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "FINAL CODE AFTER INSTRUCTION SCHEDULING");
     } else {
-        if (copts.debug_listing)
+        if (EXPLAIN_LISTING)
             fn_004c4bd0(COptimizer_GetFunctionObject(functionObject)->name, "FINAL CODE");
     }
     {
@@ -1617,6 +1621,7 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
         if (copts.exceptions != 0 && data_00588521 == 0)
             Exceptions_EmitExceptionTable(functionObject, result);
     }
+    Explain_EndFunction();
 }
 
 void CodeGen_GenThunk(Object *stmt, Object *func, SInt32 a, SInt32 flag, SInt32 b)

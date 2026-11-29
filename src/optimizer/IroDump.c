@@ -30,12 +30,20 @@
 #include "compiler/PCode.h"
 #include "compiler/Switch.h"
 #include "driver/Files.h"
+#include "compiler/Explain.h"
 #include <stdio.h>
 
 Object *data_005875b8;
 int INT_005882b8;
 
 static struct _FILE *iro_dump_output;
+
+/* Not part of mwcceppc.exe: lets the explain instrumentation turn the IR optimizer's dump on for one function. */
+void IroDump_SetOutput(FILE *file, int enabled)
+{
+    iro_dump_output = file;
+    INT_005882b8 = enabled && file != NULL;
+}
 
 /* The name of each ENode type. */
 static char *enode_type_names[] = {
@@ -322,7 +330,7 @@ void IroDump_PrintBitSet(char *prefix, BitVector *bitset)
 void IroDump_DumpFunction(char *value, int enabled)
 {
     char *name;
-    if ((unsigned char)enabled != 0U) {
+    if ((unsigned char)enabled != 0U || (INT_005882b8 && explain_ir_level >= 2)) {
         if (data_005875b8 != 0U) {
             name = data_005875b8->name->name;
         } else {

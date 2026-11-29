@@ -10,6 +10,7 @@
 #include "compiler/CMachine.h"
 #include "compiler/CMangler.h"
 #include "compiler/ObjGen_PPC_EABI.h"
+#include "compiler/Explain.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -148,8 +149,32 @@ void fn_004be840(void)
     return;
 }
 
+/* Filled in for the explain instrumentation (not part of mwcceppc.exe): prints a statement list with its expression trees.
+ * The original is empty; its callers pass (statements, function). */
 void fn_004be830(void *context, void *node)
 {
+    static char *names[] = {"?",          "NOP",       "LABEL",   "GOTO",       "EXPRESSION", "SWITCH",
+                            "IFGOTO",     "IFNGOTO",   "RETURN",  "OVF",        "EXIT",       "ENTRY",
+                            "BEGINCATCH", "ENDCATCH",  "ENDCATCHDTOR", "GOTOEXPR", "ASM",     "BEGINLOOP",
+                            "ENDLOOP"};
+    Statement *stmt;
+
+    if (!explain_active || data_005811b0 == NULL)
+        return;
+    fprintf(data_005811b0, "\n=== STATEMENTS ===\n");
+    for (stmt = (Statement *)context; stmt != NULL; stmt = stmt->next) {
+        fprintf(data_005811b0, "%s", stmt->type < 19 ? names[stmt->type] : "?");
+        if (stmt->label != NULL)
+            fprintf(data_005811b0, " L%.8lX", stmt->label);
+        fprintf(data_005811b0, " @%ld\n", stmt->sourceoffset);
+        if (stmt->expr != NULL && stmt->type != ST_LABEL && stmt->type != ST_GOTO && stmt->type != ST_ASM)
+            print_enode_tree(stmt->expr, 1);
+    }
+}
+
+void DumpIR_SetOutput(FILE *file)
+{
+    data_005811b0 = file;
 }
 
 void print_enode_tree(ENode *node, int depth)

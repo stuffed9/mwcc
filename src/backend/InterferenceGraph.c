@@ -24,6 +24,7 @@
 #include "compiler/Registers.h"
 #include "compiler/SpillCode.h"
 #include "compiler/StackFrameEABI.h"
+#include "compiler/Explain.h"
 
 struct PCodeBlock *gPCodeBlocks;
 short gGPRCoalesceFirst;
@@ -701,27 +702,48 @@ void SpillCode_CoalesceCopies(SInt32 regclass, UInt32 numRegs)
     for (i = 0; i < numRegs; i++)
         gCoalescedRegisters[i] = (SInt16)i;
 
+    if (regclass == 0)
+        Explain_CoalesceWindow(regclass, gGPRCoalesceFirst, gGPRCoalesceLast);
+    else if (regclass == 1)
+        Explain_CoalesceWindow(regclass, gFPRCoalesceFirst, gFPRCoalesceLast);
+
     for (block = gPCodeBlocks; block != NULL; block = block->next) {
         for (instr = block->instructions; instr != NULL; instr = instr->next) {
-            if (instr->opcode != opcode || (instr->flags & fSideEffects) != 0)
+            if (instr->opcode != opcode)
                 continue;
+            if ((instr->flags & fSideEffects) != 0) {
+                Explain_Copy(instr, instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,
+                             instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,
+                             "kept: has side effects");
+                continue;
+            }
             destinationReg = Coalesce_Find(instr->operandData.operands[0].value.reg);
             sourceReg = Coalesce_Find(instr->operandData.operands[1].value.reg);
             if (destinationReg == sourceReg) {
+                Explain_Copy(instr, instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,
+                             destinationReg, sourceReg, "removed: already the same register");
                 PCode_UnlinkInstruction(instr);
                 continue;
             }
-            if (Coalesce_Interferes(destinationReg, sourceReg))
+            if (Coalesce_Interferes(destinationReg, sourceReg)) {
+                Explain_Copy(instr, instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,
+                             destinationReg, sourceReg, "kept: they interfere");
                 continue;
+            }
             if (destinationReg < 32 || sourceReg < 32 ||
                 (Coalesce_InRange(destinationReg, regclass) && Coalesce_InRange(sourceReg, regclass))) {
                 lowerReg = (sourceReg < destinationReg) ? sourceReg : destinationReg;
                 upperReg = (sourceReg > destinationReg) ? sourceReg : destinationReg;
+                Explain_Copy(instr, instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,
+                             destinationReg, sourceReg, "merged");
                 gCoalescedRegisters[upperReg] = lowerReg;
                 for (i = 0; i < numRegs; i++)
                     if (Coalesce_Interferes(upperReg, i))
                         Coalesce_AddInterference(lowerReg, i);
                 PCode_UnlinkInstruction(instr);
+            } else {
+                Explain_Copy(instr, instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,
+                             destinationReg, sourceReg, "kept: outside the coalesce window");
             }
         }
     }
