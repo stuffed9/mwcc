@@ -33,6 +33,8 @@ extern void Explain_ListBlocks(const char *stage);
 extern void Explain_DumpGraph(int reg_class, int register_count, int available, int spill_limit);
 extern void Explain_RegisterNumbers(void);
 extern void Explain_TagStatement(long line);
+/* The source line of the statement that generated INSTR, or 0 (instructions made by later passes have none). */
+extern long Explain_InstrLine(struct PCodeInstruction *instr);
 extern const unsigned char *Registers_UsedPhysical(int reg_class);
 extern void Explain_DumpStack(struct InterferenceNode *stack);
 extern void Explain_SelectNode(int reg_class, struct InterferenceNode *node, unsigned int colors, int claimed);

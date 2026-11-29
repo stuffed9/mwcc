@@ -9,8 +9,6 @@
 #include "compiler/InterferenceGraph.h"
 #include "compiler/LoopDetection.h"
 #include "compiler/PCodeUtilities.h"
-#include "compiler/Whatif.h"
-#include "compiler/CFunc.h"
 
 struct PCodeBlock **gPCodeBlockOrder;
 unsigned int data_00587ffc;
@@ -211,8 +209,6 @@ PCodeInstruction *PCode_AppendInstruction(PCodeBlock *block, PCodeInstruction *i
     }
     instruction->block = block;
     block->instruction_count += 1U;
-    if (gCurrentStatement != NULL)
-        Whatif_NoteInstr(instruction, gCurrentStatement->sourceoffset);
     return tail;
 }
 

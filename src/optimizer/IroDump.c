@@ -607,11 +607,6 @@ static struct {
 } whatif_once[WHATIF_MAX_ONCE];
 static int whatif_once_count;
 
-#define WHATIF_LINE_BITS 16
-static struct {
-    PCodeInstruction *instr;
-    int line;
-} whatif_lines[1 << WHATIF_LINE_BITS];
 
 static void Whatif_Init(void)
 {
@@ -634,52 +629,9 @@ int Whatif_Active(void)
         /* A new function: number its decisions from 1. */
         whatif_function = data_005875b8;
         memset(whatif_counts, 0, sizeof(whatif_counts));
-        memset(whatif_lines, 0, sizeof(whatif_lines));
         whatif_once_count = 0;
     }
     return 1;
-}
-
-/* The source line of each instruction that code generation emitted, in an open-addressing table keyed by address. */
-static unsigned int Whatif_Hash(PCodeInstruction *instr)
-{
-    return ((unsigned int)instr >> 3) * 2654435761U >> (32 - WHATIF_LINE_BITS);
-}
-
-void Whatif_NoteInstr(PCodeInstruction *instr, int line)
-{
-    unsigned int i;
-    int probes;
-
-    if (line <= 0 || !Whatif_Active())
-        return;
-    i = Whatif_Hash(instr);
-    for (probes = 0; probes < 64; probes++) {
-        if (whatif_lines[i].instr == instr)
-            return;
-        if (whatif_lines[i].instr == NULL) {
-            whatif_lines[i].instr = instr;
-            whatif_lines[i].line = line;
-            return;
-        }
-        i = (i + 1) & ((1 << WHATIF_LINE_BITS) - 1);
-    }
-}
-
-int Whatif_InstrLine(PCodeInstruction *instr)
-{
-    unsigned int i;
-    int probes;
-
-    i = Whatif_Hash(instr);
-    for (probes = 0; probes < 64; probes++) {
-        if (whatif_lines[i].instr == instr)
-            return whatif_lines[i].line;
-        if (whatif_lines[i].instr == NULL)
-            return 0;
-        i = (i + 1) & ((1 << WHATIF_LINE_BITS) - 1);
-    }
-    return 0;
 }
 
 /* Reads a decimal number at *P and moves *P past it. */
@@ -1056,7 +1008,7 @@ const char *Whatif_Instr(PCodeInstruction *instr)
     static int next;
     char *buffer = buffers[next++ & 3];
 
-    int line = Whatif_InstrLine(instr);
+    long line = Explain_InstrLine(instr);
 
     char *comment;
 
@@ -1069,6 +1021,6 @@ const char *Whatif_Instr(PCodeInstruction *instr)
         *comment = 0;
     }
     if (line > 0)
-        sprintf(buffer + strlen(buffer), " (line %d)", line);
+        sprintf(buffer + strlen(buffer), " (line %ld)", line);
     return buffer;
 }

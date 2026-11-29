@@ -30,9 +30,6 @@ extern const char *Whatif_Linear(struct IROLinear *node);
 extern const char *Whatif_Instr(struct PCodeInstruction *instr);
 /* The source line of an IR node's statement, or 0. */
 extern int Whatif_Line(struct IROLinear *node);
-/* Records the source line of an instruction as code generation emits it, and reads it back (0 if unknown). */
-extern void Whatif_NoteInstr(struct PCodeInstruction *instr, int line);
-extern int Whatif_InstrLine(struct PCodeInstruction *instr);
 
 #ifdef __cplusplus
 }

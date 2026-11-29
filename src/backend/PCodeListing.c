@@ -1298,6 +1298,12 @@ static long Explain_LineOf(PCodeInstruction *instr)
     return explain_line_keys[i] == instr ? explain_line_values[i] : 0;
 }
 
+/* The line for code outside this file (the what-if descriptions). */
+long Explain_InstrLine(PCodeInstruction *instr)
+{
+    return Explain_LineOf(instr);
+}
+
 static int Explain_GrowLines(void)
 {
     PCodeInstruction **keys;
