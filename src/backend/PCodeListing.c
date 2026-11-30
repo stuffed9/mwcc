@@ -12,6 +12,7 @@
 #include "compiler/CInline.h"
 #include "compiler/CodeGen.h"
 #include "compiler/PCode.h"
+#include "compiler/PCodeUtilities.h"
 #include "compiler/Explain.h"
 #include "compiler/Coloring.h"
 #include "compiler/InterferenceGraph.h"
@@ -1235,6 +1236,12 @@ static char *explain_names;
 static Object *explain_slots[EXPLAIN_MAX_SLOTS];
 static int explain_slot_count;
 
+/* The blocks that code generation started at a statement because the one before held over 100 instructions. */
+#define EXPLAIN_MAX_CUTS 512
+static PCodeBlock *explain_cuts[EXPLAIN_MAX_CUTS];
+static int explain_cut_instructions[EXPLAIN_MAX_CUTS];
+static int explain_cut_count;
+
 static int Explain_NameMatches(const char *name)
 {
     const char *p;
@@ -1374,6 +1381,7 @@ void Explain_BeginFunction(Object *function)
     }
     explain_active = 0;
     explain_slot_count = 0;
+    explain_cut_count = 0;
     Explain_ResetLines();
     if (function != NULL && function->name != NULL && Explain_NameMatches(function->name->name)) {
         if (explain_out == NULL) {
@@ -1459,6 +1467,107 @@ static int Explain_LabelsValid(PCodeInstruction *instr)
             return 0;
     }
     return 1;
+}
+
+void Explain_BlockCut(void)
+{
+    if (explain_active && explain_cut_count < EXPLAIN_MAX_CUTS && gCurrentBlock->prev != NULL) {
+        explain_cut_instructions[explain_cut_count] = gCurrentBlock->prev->instruction_count;
+        explain_cuts[explain_cut_count++] = gCurrentBlock;
+    }
+}
+
+const char *Explain_BlockLines(PCodeBlock *block)
+{
+    static char buffers[4][40];
+    static int next;
+    char *buffer = buffers[next++ & 3];
+    PCodeInstruction *instr;
+    long line, low = 0, high = 0;
+
+    for (instr = block->instructions; instr != NULL; instr = instr->next) {
+        line = Explain_InstrLine(instr);
+        if (line > 0) {
+            if (low == 0 || line < low)
+                low = line;
+            if (line > high)
+                high = line;
+        }
+    }
+    if (low == 0)
+        sprintf(buffer, "no line");
+    else if (low == high)
+        sprintf(buffer, "line %ld", low);
+    else
+        sprintf(buffer, "lines %ld-%ld", low, high);
+    return buffer;
+}
+
+static int Explain_IsCall(PCodeInstruction *instr)
+{
+    return instr->opcode == PC_BL || instr->opcode == PC_BCTRL || instr->opcode == PC_BLRL;
+}
+
+void Explain_BlockStarts(void)
+{
+    PCodeBlock *block;
+    PCodeBlock *previous = NULL;
+    PCodeInstruction *last;
+    PCodeBlockLink *link;
+    int i, predecessors;
+    const char *why;
+    char text[160];
+
+    if (!explain_active)
+        return;
+    fprintf(explain_out, "\n=== BLOCKS AT CODE GENERATION ===\n");
+    fprintf(explain_out, "Why each block starts, and its instructions before any optimization (a block is cut at a "
+                         "statement once it holds over 100; blocks merge later only if together 100 or fewer)\n");
+    for (block = gPCodeBlocks; block != NULL; previous = block, block = block->next) {
+        predecessors = 0;
+        for (link = block->predecessors; link != NULL; link = link->next)
+            predecessors++;
+        why = NULL;
+        for (i = 0; i < explain_cut_count; i++) {
+            if (explain_cuts[i] == block) {
+                sprintf(text, "a statement start: the block before held %d instructions, over 100",
+                        explain_cut_instructions[i]);
+                why = text;
+            }
+        }
+        last = previous != NULL ? previous->reverse_instructions : NULL;
+        if (why != NULL) {
+        } else if (previous == NULL) {
+            why = "the function's entry";
+        } else if (block->flags & 2) {
+            why = "the epilogue";
+        } else if (last != NULL && Explain_IsCall(last)) {
+            why = "after a call (a call ends its block)";
+        } else if (last != NULL && last->opcode == PC_B) {
+            why = "after a jump";
+        } else if (last != NULL && (last->flags & fIsBranch)) {
+            why = "after a conditional branch";
+        } else if (predecessors > 1) {
+            why = "at a label that other blocks branch to (a loop head, the join after an if, a case)";
+        } else {
+            why = "at a label";
+        }
+        fprintf(explain_out, "B%ld: %s, %d instructions, %d predecessor%s: %s%s\n", (long)block->index,
+                Explain_BlockLines(block), block->instruction_count, predecessors, predecessors == 1 ? "" : "s", why,
+                predecessors > 1 && strncmp(why, "at a label", 10) != 0
+                    ? ", and a label that other blocks branch to (a loop head, the join after an if, a case)"
+                    : "");
+    }
+    fflush(explain_out);
+}
+
+void Explain_BlockMerge(const char *format, ...)
+{
+    if (!explain_active)
+        return;
+    vfprintf(explain_out, format, (char *)&format + sizeof(format));
+    fputc('\n', explain_out);
+    fflush(explain_out);
 }
 
 void Explain_ListBlocks(const char *stage)

@@ -51,6 +51,14 @@ extern void Explain_InlineVar(Object *object, Object *function, struct HashNameN
 extern void Explain_TempObject(Object *object, const char *maker, Object *variable);
 /* The register allocator made OBJECT as the stack slot of the spilled virtual register REG of REG_CLASS. */
 extern void Explain_SpillObject(Object *object, int reg_class, int reg);
+/* Basic blocks. Code generation cuts a block at a statement start because the current one holds over 100 instructions
+ * (Explain_BlockCut, with the new block current); Explain_BlockStarts writes the BLOCKS section, why each block starts.
+ * Explain_BlockLines gives a block's source lines ("lines 10-14"); Peephole_MergeAdjacentBlocks reports each pair of
+ * neighbours it merged or left apart, with Explain_BlockMerge. */
+extern void Explain_BlockCut(void);
+extern void Explain_BlockStarts(void);
+extern const char *Explain_BlockLines(struct PCodeBlock *block);
+extern void Explain_BlockMerge(const char *format, ...);
 
 extern void IroDump_SetOutput(FILE *file, int enabled);
 extern void DumpIR_SetOutput(FILE *file);

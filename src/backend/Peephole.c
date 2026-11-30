@@ -16,6 +16,7 @@
 #include "compiler/MachineSimulation7400.h"
 #include "compiler/PCode.h"
 #include "compiler/PCodeUtilities.h"
+#include "compiler/Explain.h"
 
 #include <string.h>
 
@@ -3067,6 +3068,36 @@ void Peephole_VisitBlocksWithMultipleInstructions(void *context)
     }
 }
 
+/* Explain (not part of mwcceppc.exe): which test of the merge loop keeps BLOCK and NEXT apart. */
+static void Explain_MergeRefused(PCodeBlock *block, PCodeBlock *next, Boolean nextIsPrologue)
+{
+    PCodeBlockLink *link;
+    int predecessors = 0;
+    const char *lines = Explain_BlockLines(block);
+
+    for (link = next->predecessors; link != NULL; link = link->next)
+        predecessors++;
+    if (block->successors == NULL || block->successors->payload.block != next || block->successors->next != NULL)
+        Explain_BlockMerge("B%ld (%s) and B%ld apart: B%ld doesn't go only to B%ld", (long)block->index, lines,
+                           (long)next->index, (long)block->index, (long)next->index);
+    else if (predecessors != 1)
+        Explain_BlockMerge("B%ld (%s) and B%ld (%s) apart: B%ld has %d predecessors (a label that other blocks "
+                           "branch to: a loop head, the join after an if, a case)",
+                           (long)block->index, lines, (long)next->index, Explain_BlockLines(next), (long)next->index,
+                           predecessors);
+    else if (nextIsPrologue)
+        Explain_BlockMerge("B%ld (%s) and B%ld apart: B%ld is the epilogue", (long)block->index, lines,
+                           (long)next->index, (long)next->index);
+    else if (next->flags & 0x20)
+        Explain_BlockMerge("B%ld (%s) and B%ld apart: B%ld is flagged (an exception or an entry point)",
+                           (long)block->index, lines, (long)next->index, (long)next->index);
+    else if (block->instruction_count + next->instruction_count > 100)
+        Explain_BlockMerge("B%ld (%s, %d instructions) and B%ld (%s, %d) apart: together %d, over 100",
+                           (long)block->index, lines, block->instruction_count, (long)next->index,
+                           Explain_BlockLines(next), next->instruction_count,
+                           block->instruction_count + next->instruction_count);
+}
+
 void Peephole_MergeAdjacentBlocks(Object *object, Boolean mergePrologue)
 {
     PCodeBlock *block;
@@ -3077,7 +3108,13 @@ void Peephole_MergeAdjacentBlocks(Object *object, Boolean mergePrologue)
     PCodeBlockLink *successor;
     PCodeBlockLink *predecessor;
     Boolean nextIsPrologue;
+    int explainCount;
+    int explainNextCount;
+    char explainLines[2][40];
 
+    if (explain_active)
+        Explain_BlockMerge("\n=== BLOCK MERGES %s ===", mergePrologue ? "WITH THE PROLOGUE AND EPILOGUE"
+                                                                    : "BEFORE SCHEDULING");
     for (block = gPCodeBlocks; block != NULL; block = block->next) {
         nextIsPrologue = 0;
         nextBlock = block->next;
@@ -3092,21 +3129,43 @@ void Peephole_MergeAdjacentBlocks(Object *object, Boolean mergePrologue)
             if (insn->flags & 0x420)
                 break;
         }
-        if (insn != NULL)
+        if (insn != NULL) {
+            if (explain_active && nextBlock != NULL)
+                Explain_BlockMerge("B%ld (%s) and B%ld apart: B%ld has %s, a call or an instruction with side effects",
+                                   (long)block->index, Explain_BlockLines(block), (long)nextBlock->index,
+                                   (long)block->index, gPCodeOpcodeDescriptors[insn->opcode].mnemonic);
             continue;
+        }
         if (block->reverse_instructions != NULL && block->reverse_instructions->opcode == PC_B) {
             if (((PCodeBlockLink *)block->reverse_instructions->operandData.operands[0].value.unsigned_value)
-                    ->payload.block != nextBlock)
+                    ->payload.block != nextBlock) {
+                if (explain_active && nextBlock != NULL)
+                    Explain_BlockMerge("B%ld (%s) and B%ld apart: B%ld ends with a jump to another block",
+                                       (long)block->index, Explain_BlockLines(block), (long)nextBlock->index,
+                                       (long)block->index);
                 continue;
+            }
             PCode_UnlinkInstruction(block->reverse_instructions);
         }
         if (block->reverse_instructions != NULL && (block->reverse_instructions->flags & fIsBranch) != 0 &&
-            block->reverse_instructions->opcode != PC_B)
+            block->reverse_instructions->opcode != PC_B) {
+            if (explain_active && nextBlock != NULL)
+                Explain_BlockMerge("B%ld (%s) and B%ld apart: B%ld ends with a conditional branch",
+                                   (long)block->index, Explain_BlockLines(block), (long)nextBlock->index,
+                                   (long)block->index);
             continue;
+        }
+        explainCount = 0;
         while (block->successors->payload.block == nextBlock && block->successors->next == NULL &&
                nextBlock->predecessors->payload.block == block && nextBlock->predecessors->next == NULL &&
                !nextIsPrologue && (nextBlock->flags & 0x20) == 0 &&
                block->instruction_count + nextBlock->instruction_count <= 100) {
+            explainCount = block->instruction_count;
+            explainNextCount = nextBlock->instruction_count;
+            if (explain_active) {
+                strcpy(explainLines[0], Explain_BlockLines(block));
+                strcpy(explainLines[1], Explain_BlockLines(nextBlock));
+            }
             if (nextBlock->instruction_count > 0) {
                 nextInsn = nextBlock->instructions;
                 while (nextInsn != NULL) {
@@ -3121,8 +3180,27 @@ void Peephole_MergeAdjacentBlocks(Object *object, Boolean mergePrologue)
                     nextInsn = savedNextInsn;
                 }
             }
-            if (nextBlock->instruction_count != 0 || nextBlock == gReturnBlock)
+            if (explain_active) {
+                if (nextBlock->instruction_count == 0)
+                    Explain_BlockMerge("B%ld (%s, %d instructions) and B%ld (%s, %d) merged", (long)block->index,
+                                       explainLines[0], explainCount, (long)nextBlock->index, explainLines[1],
+                                       explainNextCount);
+                else if (nextBlock->instruction_count == explainNextCount)
+                    Explain_BlockMerge("B%ld (%s) and B%ld (%s) apart: B%ld starts with %s, a call or an instruction "
+                                       "with side effects", (long)block->index, explainLines[0],
+                                       (long)nextBlock->index, explainLines[1], (long)nextBlock->index,
+                                       gPCodeOpcodeDescriptors[nextBlock->instructions->opcode].mnemonic);
+                else
+                    Explain_BlockMerge("B%ld (%s) and B%ld (%s) partly merged: B%ld's instructions before %s, a call "
+                                       "or an instruction with side effects, moved; the rest stays a block",
+                                       (long)block->index, explainLines[0], (long)nextBlock->index, explainLines[1],
+                                       (long)nextBlock->index,
+                                       gPCodeOpcodeDescriptors[nextBlock->instructions->opcode].mnemonic);
+            }
+            if (nextBlock->instruction_count != 0 || nextBlock == gReturnBlock) {
+                explainCount = -1;
                 break;
+            }
             block->successors = nextBlock->successors;
             for (successor = block->successors; successor != NULL; successor = successor->next)
                 for (predecessor = successor->payload.block->predecessors; predecessor != NULL;
@@ -3139,6 +3217,8 @@ void Peephole_MergeAdjacentBlocks(Object *object, Boolean mergePrologue)
             if (!mergePrologue)
                 nextIsPrologue = (nextBlock != NULL && (nextBlock->flags & 2) != 0);
         }
+        if (explain_active && nextBlock != NULL && explainCount >= 0)
+            Explain_MergeRefused(block, nextBlock, nextIsPrologue);
     }
 }
 

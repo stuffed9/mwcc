@@ -1095,6 +1095,7 @@ void set_block_line_and_execution_weight(SInt32 value, unsigned int initial_valu
     if (block->instruction_count > 100) {
         new_value = PCode_NewLabel();
         PCodeUtilities_ResolveLabel(new_value);
+        Explain_BlockCut();
     }
     if (set_flag != 0)
         block->flags |= 64U;
@@ -1560,6 +1561,7 @@ void CodeGen_Generator(Statement *statements, Object *functionObject, Boolean co
     PCode_BuildPredecessors();
     PCode_UnlinkBlocksWithoutFlag4();
     if (copts.deleteDeadInstructions > 0 && data_00588224 == 0) {
+        Explain_BlockStarts();
         Explain_ListBlocks("INITIAL CODE");
         COptimizer_Optimize(functionObject);
         Explain_ListBlocks("AFTER PCODE OPTIMIZATION");
