@@ -1,5 +1,7 @@
 #define CERROR_FILE "unknown.c"
 #include "compiler/common.h"
+#include <stdio.h>
+#include <string.h>
 #include "compiler/CopyPropagation.h"
 #include "compiler/enode.h"
 #include "compiler/objects.h"
@@ -346,6 +348,77 @@ void CopyPropagation_ReplaceRegisterUses(int index)
     gCopyPropagationChanged = 1;
 }
 
+/* What-if (not part of mwcceppc.exe): why the copy DEF is not propagated to its use USE (can_propagate_copy_to_use's
+   tests, with what failed), or NULL if it would be. */
+static const char *Whatif_CopyBlocker(int def, int use)
+{
+    static char buffer[400];
+    PCodeInstruction *copy = code_motion_records[def].node;
+    PCodeInstruction *end = cm_entries[use].instruction;
+    PCodeInstruction *p;
+    PCodeOperand *op;
+    unsigned int n;
+    int kind = copy->operandData.operands[0].kind;
+    int dst = copy->operandData.operands[0].value.reg;
+    int reg = copy->operandData.operands[1].value.reg;
+    char used[320];
+
+    strcpy(used, Whatif_Instr(end));
+    if (end->flags & fIsMove) {
+        sprintf(buffer, "its use %s is itself a copy", used);
+        return buffer;
+    }
+    if (end->opcode == PC_RLWIMI && end->operandData.operands[0].value.reg == dst) {
+        sprintf(buffer, "its use %s inserts bits into the copy's register", used);
+        return buffer;
+    }
+    if (copy->block == end->block && follows(p = copy->next, end)) {
+        for (; p && p != end; p = p->next) {
+            for (op = p->operandData.operands, n = p->operand_count; n--; op++) {
+                if (op->kind == kind && (op->flags & 2) && op->value.reg == reg) {
+                    sprintf(buffer, "%.150s writes the source before its use %.150s", Whatif_Instr(p), used);
+                    return buffer;
+                }
+            }
+        }
+        return NULL;
+    }
+    if (!(copyPropagationBitSets[end->block->index].out[def >> 5] & (1UL << (def & 31)))) {
+        sprintf(buffer, "its use %s is in another block that the copy doesn't reach on every path, or where the "
+                        "source or the copy is written again", used);
+        return buffer;
+    }
+    for (p = end->block->instructions; p; p = p->next) {
+        for (op = p->operandData.operands, n = p->operand_count; n--; op++) {
+            if (op->kind == kind && (op->flags & 2) && op->value.reg == reg) {
+                sprintf(buffer, "%.150s writes the source in the block of its use %.150s", Whatif_Instr(p), used);
+                return buffer;
+            }
+        }
+        if (p == end)
+            break;
+    }
+    return NULL;
+}
+
+static void Whatif_CopyNear(SInt32 copyIndex)
+{
+    PCodeInstruction *copy = code_motion_records[copyIndex].node;
+    CodeMotionListNode *use;
+    const char *blocker;
+
+    if (copy->flags & PCodeInstruction_CoalesceDisabled) {
+        Whatif_Near("bcopy", copy, "%s kept: the code generator marked it not to be removed", Whatif_Instr(copy));
+        return;
+    }
+    for (use = code_motion_records[copyIndex].list; use != NULL; use = use->next) {
+        if ((blocker = Whatif_CopyBlocker(copyIndex, use->index)) != NULL) {
+            Whatif_Near("bcopy", copy, "%s kept: %s", Whatif_Instr(copy), blocker);
+            return;
+        }
+    }
+}
+
 void COpt_CopyPropagation(SInt32 mode)
 {
     int blockIndex;
@@ -382,11 +455,22 @@ void COpt_CopyPropagation(SInt32 mode)
                 PCodeInstruction *copy = code_motion_records[copyIndex].node;
                 int source = copy->operandData.operands[0].value.reg;
                 int replacement = copy->operandData.operands[1].value.reg;
-                if (!(source >= 32 && source <= gInitialObjectGPRLast) &&
-                    !(copy_propagation_mode == 0 && replacement < 32) &&
-                    Whatif_DecideOnce("bcopy", copy, 1, "%s: its uses read the source instead, and the copy is removed",
-                                  Whatif_Instr(copy)))
-                    propagate = 0;
+                if (source >= 32 && source <= gInitialObjectGPRLast) {
+                    Whatif_Near("bcopy", copy, "%s kept: its destination is a variable's register (only copies into "
+                                "temporaries are removed)", Whatif_Instr(copy));
+                } else if (copy_propagation_mode == 0 && replacement < 32) {
+                    Whatif_Near("bcopy", copy, "%s kept: its source is a machine register (an argument or a result), "
+                                "which this pass doesn't propagate", Whatif_Instr(copy));
+                } else {
+                    Whatif_Why("the copy reaches each use of its destination with nothing in between writing its "
+                               "source, and the destination is a temporary, not a variable's register");
+                    if (Whatif_DecideOnce("bcopy", copy, 1,
+                                          "%s: its uses read the source instead, and the copy is removed",
+                                          Whatif_Instr(copy)))
+                        propagate = 0;
+                }
+            } else if (!propagate && Whatif_Active()) {
+                Whatif_CopyNear(copyIndex);
             }
             if (propagate)
                 CopyPropagation_ReplaceRegisterUses(copyIndex);

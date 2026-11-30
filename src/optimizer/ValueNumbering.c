@@ -1,5 +1,6 @@
 #define CERROR_FILE "ValueNumbering.c"
 #include "compiler/common.h"
+#include <string.h>
 #include "compiler/ValueNumbering.h"
 #include "compiler/Whatif.h"
 #include "compiler/enode.h"
@@ -594,6 +595,105 @@ static ObjectIndexEntry *VN_FindNode(Object *key)
     return NULL;
 }
 
+/* What-if (not part of mwcceppc.exe): the instruction whose value find_matching_value_signature found last. */
+static PCodeInstruction *whatif_vn_match;
+
+/* Why INSTRUCTION is removed: the instruction that computed its value, and what nothing in between changed. */
+static void Whatif_VnWhy(PCodeInstruction *instruction)
+{
+    char first[320];
+
+    if (whatif_vn_match == NULL)
+        return;
+    strcpy(first, Whatif_Instr(whatif_vn_match));
+    if (instruction->flags & fIsRead)
+        Whatif_Why("%s loaded it in the same extended block, and nothing in between changed its address registers "
+                   "or wrote that memory (a store that may alias, or a call, would)", first);
+    else
+        Whatif_Why("%s computed it in the same extended block, and nothing in between changed its inputs", first);
+}
+
+/* The closest store or call before INSTRUCTION, back to FROM, in its extended block (through single predecessors). */
+static PCodeInstruction *Whatif_VnWriter(PCodeInstruction *instruction, PCodeInstruction *from)
+{
+    PCodeInstruction *scan = instruction->previous;
+    PCodeBlock *block = instruction->block;
+    int blocks = 0;
+
+    for (;;) {
+        for (; scan != NULL; scan = scan->previous) {
+            if (scan == from)
+                return NULL;
+            if ((scan->flags & fIsWrite) || scan->opcode == PC_BL || scan->opcode == PC_BCTRL || scan->opcode == PC_BLRL)
+                return scan;
+        }
+        if (block == NULL || block->predecessors == NULL || block->predecessors->next != NULL || ++blocks > 64)
+            return NULL;
+        block = block->predecessors->payload.block;
+        if (block == NULL)
+            return NULL;
+        scan = block->reverse_instructions;
+    }
+}
+
+/* INSTRUCTION, a load, found no value to reuse: if an earlier load reads the same address with the same registers but
+   the memory was written since, say what wrote it. */
+static void Whatif_VnNear(PCodeInstruction *instruction)
+{
+    RegisterValueRecord *node;
+    PCodeOperand *stored;
+    PCodeOperand *operand;
+    PCodeInstruction *writer;
+    int i;
+    int same;
+    char first[320];
+
+    if (!(instruction->flags & fIsRead))
+        return;
+    for (node = register_values_by_opcode[instruction->opcode]; node != NULL; node = node->next) {
+        if (node->instruction == instruction || node->instruction->flags != instruction->flags ||
+            node->instruction->operand_count != instruction->operand_count)
+            continue;
+        same = 1;
+        stored = &node->instruction->operandData.operands[1];
+        operand = &instruction->operandData.operands[1];
+        for (i = 1; i < instruction->operand_count && same; i++, stored++, operand++) {
+            switch (stored->kind) {
+                case PCOp_GPR:
+                    same = node->input_indices[i - 1] == register_value_state_array[operand->value.reg].index;
+                    break;
+                case PCOp_FPR:
+                    same = node->input_indices[i - 1] == fpr_value_states[operand->value.reg].index;
+                    break;
+                case PCOp_MEMORY:
+                    same = operand->kind == PCOp_MEMORY && operand->value.signed_value == stored->value.signed_value &&
+                           operand->object == stored->object && operand->flags == stored->flags;
+                    break;
+                case PCOp_IMMEDIATE:
+                    same = operand->kind == PCOp_IMMEDIATE && operand->value.signed_value == stored->value.signed_value;
+                    break;
+                default:
+                    same = 0;
+                    break;
+            }
+        }
+        if (!same)
+            continue;
+        strcpy(first, Whatif_Instr(node->instruction));
+        writer = Whatif_VnWriter(instruction, node->instruction);
+        if (node->operands == NULL)
+            Whatif_Near("vn", instruction, "%s loads again what %s loaded: no register holds that value any more",
+                        Whatif_Instr(instruction), first);
+        else if (writer != NULL)
+            Whatif_Near("vn", instruction, "%s loads again what %s loaded: %s %s may write it", Whatif_Instr(instruction), first,
+                        (writer->flags & fIsWrite) ? "the store" : "the call", Whatif_Instr(writer));
+        else
+            Whatif_Near("vn", instruction, "%s loads again what %s loaded: a store or call in between may write it",
+                        Whatif_Instr(instruction), first);
+        return;
+    }
+}
+
 int find_matching_value_signature(PCodeInstruction *func, PCodeOperand *out)
 {
     PCodeOperand tmp;
@@ -677,6 +777,7 @@ int find_matching_value_signature(PCodeInstruction *func, PCodeOperand *out)
         }
 
         copy_value_signature(node, out);
+        whatif_vn_match = node->instruction;
         return 1;
     }
     return 0;
@@ -825,10 +926,10 @@ void value_number_instruction(PCodeInstruction *instruction)
         next_value_index = next_value_index + 1;
     } else {
         PCodeOperand matchingOperand;
-        if (find_matching_value_signature(instruction, &matchingOperand) != 0 && !(Whatif_Active() && Whatif_DecideOnce("vn", instruction, 1, "%s removed: the value is already in %s%d",
+        if (find_matching_value_signature(instruction, &matchingOperand) != 0 && !(Whatif_Active() && (Whatif_VnWhy(instruction), Whatif_DecideOnce("vn", instruction, 1, "%s removed: the value is already in %s%d",
                                      Whatif_Instr(instruction),
                                      matchingOperand.kind == PCOp_FPR ? "f" : matchingOperand.kind == PCOp_GPR ? "r" : "cr",
-                                     matchingOperand.value.reg))) {
+                                     matchingOperand.value.reg)))) {
             RegisterValueState *matchingState, *destinationState;
             switch (destination->kind) {
                 case PCOp_GPR:
@@ -864,6 +965,8 @@ void value_number_instruction(PCodeInstruction *instruction)
             PCode_UnlinkInstruction(instruction);
             gValueNumberingChanged = 1;
         } else {
+            if (Whatif_Active())
+                Whatif_VnNear(instruction);
             create_register_value_record(instruction);
         }
     }
@@ -930,10 +1033,10 @@ void fn_0051ee40(PCodeInstruction *instruction)
     PCodeOperand matchingOperand;
     PCodeOperand *destination = &instruction->operandData.operands[0];
 
-    if (find_matching_value_signature(instruction, &matchingOperand) && !(Whatif_Active() && Whatif_DecideOnce("vn", instruction, 1, "%s removed: the value is already in %s%d",
+    if (find_matching_value_signature(instruction, &matchingOperand) && !(Whatif_Active() && (Whatif_VnWhy(instruction), Whatif_DecideOnce("vn", instruction, 1, "%s removed: the value is already in %s%d",
                                      Whatif_Instr(instruction),
                                      matchingOperand.kind == PCOp_FPR ? "f" : matchingOperand.kind == PCOp_GPR ? "r" : "cr",
-                                     matchingOperand.value.reg))) {
+                                     matchingOperand.value.reg)))) {
         RegisterValueState *matchingState;
         RegisterValueState *destinationState;
 
@@ -979,6 +1082,8 @@ void fn_0051ee40(PCodeInstruction *instruction)
         PCode_UnlinkInstruction(instruction);
         gValueNumberingChanged = 1;
     } else {
+        if (Whatif_Active())
+            Whatif_VnNear(instruction);
         create_register_value_record(instruction);
     }
 }

@@ -260,21 +260,39 @@ void IRO_CopyAndConstantPropagation(void)
                 expression = operand->u.node;
                 propagatedVariableId = fn_0044ba70(expression->data.objref, 0, 1);
                 if (propagatedVariableId != NULL) {
+                    ReplacementCandidate *whatifDeeper = NULL;
                     for (node = replacementCandidate; node != NULL; node = node->next) {
                         if (node->uvarIndex != propagatedVariableId->index)
                             continue;
                         if (!BVTEST(availableExpressions, (SInt32)node->index))
                             continue;
-                        if (block->loopdepth > node->block->loopdepth)
+                        if (block->loopdepth > node->block->loopdepth) {
+                            whatifDeeper = node;
                             continue;
-                        if (Whatif_Active() &&
-                            ((node->value->type == IROLinearOperand &&
-                              IroUtil_IsTypeSame(instruction->rtype, node->node->u.diadic.left->rtype) != 0) ||
-                             (node->object != NULL && IroUtil_IsTypeSame(instruction->rtype, node->node->rtype) != 0)) &&
-                            Whatif_DecideOnce("copyprop", instruction, 1, "line %d: %s replaced by %s, from the assignment at line %d",
-                                          Whatif_Line(instruction), Whatif_Linear(instruction),
-                                          Whatif_Linear(node->value), Whatif_Line(node->node)))
-                            break;
+                        }
+                        if (Whatif_Active()) {
+                            if ((node->value->type == IROLinearOperand &&
+                                 IroUtil_IsTypeSame(instruction->rtype, node->node->u.diadic.left->rtype) != 0) ||
+                                (node->object != NULL && IroUtil_IsTypeSame(instruction->rtype, node->node->rtype) != 0)) {
+                                Whatif_Why("the assignment at line %d reaches line %d on every path with nothing in "
+                                           "between writing %s%s%s, and line %d is in no deeper loop",
+                                           Whatif_Line(node->node), Whatif_Line(instruction),
+                                           Whatif_Linear(node->node->u.diadic.left), node->object != NULL ? " or " : "",
+                                           node->object != NULL ? Whatif_Linear(node->value) : "",
+                                           Whatif_Line(instruction));
+                                if (Whatif_DecideOnce("copyprop", instruction, 1,
+                                                      "line %d: %s replaced by %s, from the assignment at line %d",
+                                                      Whatif_Line(instruction), Whatif_Linear(instruction),
+                                                      Whatif_Linear(node->value), Whatif_Line(node->node)))
+                                    break;
+                            } else {
+                                Whatif_Near("copyprop", instruction,
+                                            "line %d: %s not replaced by %s from the assignment at line %d: the types "
+                                            "differ (a cast, or another size or signedness)",
+                                            Whatif_Line(instruction), Whatif_Linear(instruction),
+                                            Whatif_Linear(node->value), Whatif_Line(node->node));
+                            }
+                        }
                         if (node->value->type == IROLinearOperand &&
                             IroUtil_IsTypeSame(instruction->rtype, node->node->u.diadic.left->rtype) != 0) {
                             constant = IrOptimizer_NewENode(node->value->u.node->type);
@@ -293,6 +311,14 @@ void IRO_CopyAndConstantPropagation(void)
                         IroDump_Print("Found propagation at %d from %d\n", instruction->index, node->node->index);
                         break;
                     }
+                    if (node == NULL && whatifDeeper != NULL && Whatif_Active() &&
+                        (whatifDeeper->value->type == IROLinearOperand || whatifDeeper->object != NULL))
+                        Whatif_Near("copyprop", instruction,
+                                    "line %d: %s not replaced by %s from the assignment at line %d: line %d is in a "
+                                    "deeper loop, and copies and constants are not propagated into a loop",
+                                    Whatif_Line(instruction), Whatif_Linear(instruction),
+                                    Whatif_Linear(whatifDeeper->value), Whatif_Line(whatifDeeper->node),
+                                    Whatif_Line(instruction));
                 }
             } else if (instruction->type == IROLinearAsm) {
                 fn_00462d70(instruction->u.asm_stmt, &list);
@@ -350,6 +376,84 @@ void IRO_CopyAndConstantPropagation(void)
         }
     }
     IroVars_CheckTimedLongjmp();
+}
+
+/* What-if (not part of mwcceppc.exe): the node that last made each expression propagation candidate unavailable,
+   keyed by the candidate's assignment. */
+static const char whatif_prop_killer[] = "prop killer";
+
+static void Whatif_PropKill(ReplacementCandidate *candidate, IROLinear *node)
+{
+    if (Whatif_Active() && BVTEST(availableExpressions, (SInt32)candidate->index))
+        Whatif_Remember(whatif_prop_killer, candidate->node, node);
+}
+
+/* Why CANDIDATE's value replaces the read READ. */
+static void Whatif_PropWhy(ReplacementCandidate *candidate, IROLinear *read)
+{
+    const char *var = Whatif_Linear(candidate->node->u.diadic.left);
+
+    if (candidate->value->type == IROLinearOperand)
+        Whatif_Why("%s is a constant or an address from line %d, and nothing in between writes %s", var,
+                   Whatif_Line(candidate->node), var);
+    else if (IroDump_GetObjRef(candidate->value) != NULL)
+        Whatif_Why("%s is a copy of %s from line %d, and nothing in between writes either", var,
+                   Whatif_Linear(candidate->value), Whatif_Line(candidate->node));
+    else
+        Whatif_Why("%s is read only once in its block after line %d, and nothing in between writes %s or %s: a "
+                   "second read of %s in the block would keep the value in %s",
+                   var, Whatif_Line(candidate->node), var, Whatif_Depends(candidate->registers), var, var);
+}
+
+/* Why CANDIDATE, available at the read READ, doesn't replace it. */
+static void Whatif_PropNear(ReplacementCandidate *candidate, IROLinear *read)
+{
+    const char *var = Whatif_Linear(candidate->node->u.diadic.left);
+
+    if (candidate->value->type != IROLinearOperand && IroDump_GetObjRef(candidate->value) == NULL &&
+        IroUtil_IsTypeSame(read->rtype, candidate->node->rtype) != 0 && candidate->uses > 1)
+        Whatif_Near("exprprop", read,
+                    "line %d: %s not replaced by %s from line %d: %s is read %d times in its block after line %d, and "
+                    "an expression only moves into a single read",
+                    Whatif_Line(read), var, Whatif_Linear(candidate->value), Whatif_Line(candidate->node), var,
+                    candidate->uses, Whatif_Line(candidate->node));
+    else
+        Whatif_Near("exprprop", read,
+                    "line %d: %s not replaced by %s from line %d: the types differ (a cast, or another size or "
+                    "signedness)",
+                    Whatif_Line(read), var, Whatif_Linear(candidate->value), Whatif_Line(candidate->node));
+}
+
+/* READ, of the variable VAR, found no available candidate: if one of its block was killed by something other than a
+   new assignment to VAR, say what. */
+static void Whatif_PropKilled(IROLinear *read, int var)
+{
+    ReplacementCandidate *candidate;
+    ReplacementCandidate *found = NULL;
+    IROLinear *killer;
+    IROLinear *foundKiller = NULL;
+    VarRecord *written;
+
+    for (candidate = replacementCandidate; candidate != NULL; candidate = candidate->next) {
+        if (candidate->uvarIndex != var)
+            continue;
+        killer = Whatif_Recall(whatif_prop_killer, candidate->node);
+        if (killer == NULL)
+            continue;
+        written = (killer->type == IROLinearOp1Arg || killer->type == IROLinearOp2Arg)
+                      ? IroVars_GetOperandVarRecord(killer) : NULL;
+        if (written != NULL && written->index == var) {
+            found = NULL;   /* reassigned: a newer value, not a miss */
+            continue;
+        }
+        found = candidate;
+        foundKiller = killer;
+    }
+    if (found != NULL)
+        Whatif_Near("exprprop", read, "line %d: %s not replaced by %s from line %d: %s %s",
+                    Whatif_Line(read), Whatif_Linear(found->node->u.diadic.left), Whatif_Linear(found->value),
+                    Whatif_Line(found->node), Whatif_Writer(foundKiller),
+                    Whatif_Killed(foundKiller, found->registers));
 }
 
 void IroPropagate_PropagateExpressions(void)
@@ -468,19 +572,24 @@ void IroPropagate_PropagateExpressions(void)
                             (matchingCandidate->index >> 5) < availableExpressions->size &&
                             (1 << matchingCandidate->index &
                              availableExpressions->bits[matchingCandidate->index >> 5]) != 0) {
-                            if (Whatif_Active() &&
-                                ((matchingCandidate->value->type == IROLinearOperand &&
-                                  IroUtil_IsTypeSame(currentNode->rtype,
-                                                     matchingCandidate->node->u.diadic.left->rtype) != 0) ||
-                                 (IroUtil_IsTypeSame(currentNode->rtype, matchingCandidate->node->rtype) != 0 &&
-                                  (IroDump_GetObjRef(matchingCandidate->value) != NULL ||
-                                   matchingCandidate->uses == 1))) &&
-                                Whatif_DecideOnce("exprprop", currentNode, 1,
-                                              "line %d: %s replaced by %s, from the assignment at line %d",
-                                              Whatif_Line(currentNode), Whatif_Linear(currentNode),
-                                              Whatif_Linear(matchingCandidate->value),
-                                              Whatif_Line(matchingCandidate->node)))
-                                break;
+                            if (Whatif_Active()) {
+                                if ((matchingCandidate->value->type == IROLinearOperand &&
+                                     IroUtil_IsTypeSame(currentNode->rtype,
+                                                        matchingCandidate->node->u.diadic.left->rtype) != 0) ||
+                                    (IroUtil_IsTypeSame(currentNode->rtype, matchingCandidate->node->rtype) != 0 &&
+                                     (IroDump_GetObjRef(matchingCandidate->value) != NULL ||
+                                      matchingCandidate->uses == 1))) {
+                                    Whatif_PropWhy(matchingCandidate, currentNode);
+                                    if (Whatif_DecideOnce("exprprop", currentNode, 1,
+                                                          "line %d: %s replaced by %s, from the assignment at line %d",
+                                                          Whatif_Line(currentNode), Whatif_Linear(currentNode),
+                                                          Whatif_Linear(matchingCandidate->value),
+                                                          Whatif_Line(matchingCandidate->node)))
+                                        break;
+                                } else {
+                                    Whatif_PropNear(matchingCandidate, currentNode);
+                                }
+                            }
                             if (matchingCandidate->value->type == IROLinearOperand &&
                                 IroUtil_IsTypeSame(currentNode->rtype, matchingCandidate->node->u.diadic.left->rtype) !=
                                     0) {
@@ -527,6 +636,8 @@ void IroPropagate_PropagateExpressions(void)
                         }
                         matchingCandidate = matchingCandidate->next;
                     }
+                    if (matchingCandidate == NULL && Whatif_Active())
+                        Whatif_PropKilled(currentNode, currentRegister->index);
                 }
             }
             if (currentNode->type != IROLinearNop) {
@@ -548,6 +659,7 @@ void IroPropagate_PropagateExpressions(void)
                         registerIndex = candidateToInvalidate->uvarIndex;
                         if ((registerIndex >> 5) < data_00588018->size &&
                             (1 << registerIndex & data_00588018->bits[registerIndex >> 5]) != 0) {
+                            Whatif_PropKill(candidateToInvalidate, currentNode);
                             IroBitVect_ClearBit(candidateToInvalidate->index, availableExpressions);
                         }
                         if ((referencedObject = IroDump_GetObjRef(candidateToInvalidate->node->u.diadic.right)) !=
@@ -561,6 +673,7 @@ void IroPropagate_PropagateExpressions(void)
                                 continue;
                             if ((1 << objectRegister->index & data_00588018->bits[wordIndex]) == 0)
                                 continue;
+                            Whatif_PropKill(candidateToInvalidate, currentNode);
                             IroBitVect_ClearBit(candidateToInvalidate->index, availableExpressions);
                         } else {
                             IroUtil_InitList(&invalidationRange);
@@ -569,6 +682,7 @@ void IroPropagate_PropagateExpressions(void)
                             intersects = IroBitVect_Intersects(data_00588018, candidateToInvalidate->registers);
                             if (intersects == 0)
                                 continue;
+                            Whatif_PropKill(candidateToInvalidate, currentNode);
                             IroBitVect_ClearBit(candidateToInvalidate->index, availableExpressions);
                         }
                     }
@@ -580,6 +694,8 @@ void IroPropagate_PropagateExpressions(void)
                             ((candidateToMark->uvarIndex >> 5) >= candidateToMark->registers->size ||
                              (1 << candidateToMark->uvarIndex &
                               candidateToMark->registers->bits[candidateToMark->uvarIndex >> 5]) == 0)) {
+                            if (Whatif_Active())
+                                Whatif_Remember(whatif_prop_killer, candidateToMark->node, NULL);
                             IroBitVect_SetBit(candidateToMark->index, availableExpressions);
                         }
                     }

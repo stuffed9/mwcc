@@ -607,6 +607,16 @@ static struct {
 } whatif_once[WHATIF_MAX_ONCE];
 static int whatif_once_count;
 
+/* Whatif_Why's reason for the next decision logged, and Whatif_Remember's map. */
+static char whatif_why[512];
+#define WHATIF_MAX_MAP 8192
+static struct {
+    const char *kind;
+    void *key;
+    void *value;
+} whatif_map[WHATIF_MAX_MAP];
+static int whatif_map_count;
+static const char whatif_near_kind[] = "near";
 
 static void Whatif_Init(void)
 {
@@ -630,6 +640,8 @@ int Whatif_Active(void)
         whatif_function = data_005875b8;
         memset(whatif_counts, 0, sizeof(whatif_counts));
         whatif_once_count = 0;
+        whatif_map_count = 0;
+        whatif_why[0] = 0;
     }
     return 1;
 }
@@ -698,8 +710,11 @@ static int Whatif_DecideArgs(const char *kind, int alternatives, const char *for
         fprintf(whatif_out, "%s#%d %d/%d: ", kind, n, choice, alternatives);
         vfprintf(whatif_out, format, args);
         fputc('\n', whatif_out);
+        if (whatif_why[0])
+            fprintf(whatif_out, "why: %s\n", whatif_why);
         fflush(whatif_out);
     }
+    whatif_why[0] = 0;
     return choice;
 }
 
@@ -714,14 +729,22 @@ int Whatif_DecideOnce(const char *kind, void *key, int alternatives, const char 
 {
     int i;
     int choice;
+    const char *nearKind;
 
     if (alternatives <= 0 || !Whatif_Active())
         return 0;
     for (i = 0; i < whatif_once_count; i++) {
-        if (whatif_once[i].key == key && whatif_once[i].kind == kind)
+        if (whatif_once[i].key == key && whatif_once[i].kind == kind) {
+            whatif_why[0] = 0;
             return whatif_once[i].choice;
+        }
     }
     choice = Whatif_DecideArgs(kind, alternatives, format, (char *)&format + sizeof(format));
+    /* A near miss of an earlier run of the pass that this run did after all: the tools drop it. */
+    if (whatif_out != NULL && (nearKind = Whatif_Recall(whatif_near_kind, key)) != NULL && strcmp(nearKind, kind) == 0) {
+        fprintf(whatif_out, "done @%lx\n", (unsigned long)key);
+        fflush(whatif_out);
+    }
     if (whatif_once_count < WHATIF_MAX_ONCE) {
         whatif_once[whatif_once_count].kind = kind;
         whatif_once[whatif_once_count].key = key;
@@ -1022,5 +1045,194 @@ const char *Whatif_Instr(PCodeInstruction *instr)
     }
     if (line > 0)
         sprintf(buffer + strlen(buffer), " (line %ld)", line);
+    return buffer;
+}
+
+void Whatif_Why(const char *format, ...)
+{
+    if (!Whatif_Active())
+        return;
+    vsnprintf(whatif_why, sizeof(whatif_why), format, (char *)&format + sizeof(format));
+}
+
+void Whatif_Near(const char *kind, void *key, const char *format, ...)
+{
+    const char *seen;
+
+    if (!Whatif_Active() || whatif_out == NULL)
+        return;
+    if ((seen = Whatif_Recall(whatif_near_kind, key)) != NULL && strcmp(seen, kind) == 0)
+        return;
+    Whatif_Remember(whatif_near_kind, key, (void *)kind);
+    fprintf(whatif_out, "near %s @%lx: ", kind, (unsigned long)key);
+    vfprintf(whatif_out, format, (char *)&format + sizeof(format));
+    fputc('\n', whatif_out);
+    fflush(whatif_out);
+}
+
+void Whatif_Done(void *key)
+{
+    if (whatif_out != NULL && Whatif_Recall(whatif_near_kind, key) != NULL) {
+        fprintf(whatif_out, "done @%lx\n", (unsigned long)key);
+        fflush(whatif_out);
+    }
+}
+
+void Whatif_Remember(const char *kind, void *key, void *value)
+{
+    int i;
+
+    for (i = 0; i < whatif_map_count; i++) {
+        if (whatif_map[i].key == key && whatif_map[i].kind == kind) {
+            whatif_map[i].value = value;
+            return;
+        }
+    }
+    if (whatif_map_count < WHATIF_MAX_MAP) {
+        whatif_map[whatif_map_count].kind = kind;
+        whatif_map[whatif_map_count].key = key;
+        whatif_map[whatif_map_count].value = value;
+        whatif_map_count++;
+    }
+}
+
+void *Whatif_Recall(const char *kind, void *key)
+{
+    int i;
+
+    for (i = 0; i < whatif_map_count; i++) {
+        if (whatif_map[i].key == key && whatif_map[i].kind == kind)
+            return whatif_map[i].value;
+    }
+    return NULL;
+}
+
+static int Whatif_Bit(BitVector *vector, UInt32 bit)
+{
+    return vector != NULL && (bit >> 5) < vector->size && (vector->bits[bit >> 5] & (1 << (bit & 31))) != 0;
+}
+
+const char *Whatif_Depends(BitVector *depends)
+{
+    static char buffers[2][320];
+    static int next;
+    char *buffer = buffers[next++ & 1];
+    VarRecord *var;
+
+    buffer[0] = 0;
+    for (var = var_records; var != NULL; var = var->next) {
+        /* Reading through a pointer adds every variable in memory: "memory through a pointer" stands for them. */
+        if (Whatif_Bit(depends, 0) && Whatif_Bit(noregister_bitvector, var->index))
+            continue;
+        if (var->index != 0 && Whatif_Bit(depends, var->index) && var->object != NULL) {
+            if (buffer[0])
+                Whatif_Put(buffer, sizeof(buffers[0]), ", ");
+            Whatif_Put(buffer, sizeof(buffers[0]), Explain_ObjectName(var->object));
+        }
+    }
+    if (Whatif_Bit(depends, 0)) {
+        if (buffer[0])
+            Whatif_Put(buffer, sizeof(buffers[0]), ", ");
+        Whatif_Put(buffer, sizeof(buffers[0]), "memory through a pointer");
+    }
+    if (!buffer[0])
+        Whatif_Put(buffer, sizeof(buffers[0]), "no variable");
+    return buffer;
+}
+
+const char *Whatif_Killed(IROLinear *killer, BitVector *depends)
+{
+    static char buffers[2][360];
+    static int next;
+    char *buffer = buffers[next++ & 1];
+    VarRecord *var = NULL;
+
+    if (killer->type == IROLinearOp1Arg || killer->type == IROLinearOp2Arg)
+        var = IroVars_GetOperandVarRecord(killer);
+    if (var != NULL && var->index != 0 && Whatif_Bit(depends, var->index) && var->object != NULL) {
+        sprintf(buffer, "writes %.300s", Explain_ObjectName(var->object));
+        return buffer;
+    }
+    /* A call or a store through a pointer kills what reads memory: the variables that live in memory. An expression
+       that reads through a pointer depends on all of them (fn_0044f6a0 adds noregister_bitvector), so say only that. */
+    if (Whatif_Bit(depends, 0)) {
+        sprintf(buffer, "may write the memory it reads through a pointer");
+        return buffer;
+    }
+    strcpy(buffer, "may write ");
+    for (var = var_records; var != NULL; var = var->next) {
+        if (var->index != 0 && Whatif_Bit(depends, var->index) && Whatif_Bit(noregister_bitvector, var->index) &&
+            var->object != NULL) {
+            if (buffer[10])
+                Whatif_Put(buffer, sizeof(buffers[0]), ", ");
+            Whatif_Put(buffer, sizeof(buffers[0]), Explain_ObjectName(var->object));
+        }
+    }
+    if (Whatif_Bit(depends, 0)) {
+        if (buffer[10])
+            Whatif_Put(buffer, sizeof(buffers[0]), ", ");
+        Whatif_Put(buffer, sizeof(buffers[0]), "memory through a pointer");
+    }
+    if (!buffer[10])
+        Whatif_Put(buffer, sizeof(buffers[0]), Whatif_Depends(depends));
+    return buffer;
+}
+
+int Whatif_ReadsMemory(BitVector *depends)
+{
+    return depends != NULL && noregister_bitvector != NULL && IroBitVect_Intersects(depends, noregister_bitvector);
+}
+
+const char *Whatif_Writer(IROLinear *node)
+{
+    static char buffers[2][320];
+    static int next;
+    char *buffer = buffers[next++ & 1];
+    VarRecord *var;
+    int line = Whatif_Line(node);
+
+    switch (node->type) {
+        case IROLinearFunccall:
+            sprintf(buffer, "the call to %.200s at line %d", Whatif_Linear(node->u.funccall.callee), line);
+            break;
+        case IROLinearAsm:
+            sprintf(buffer, "the asm at line %d", line);
+            break;
+        default:
+            var = IroVars_GetOperandVarRecord(node);
+            if (var != NULL && var->object != NULL)
+                sprintf(buffer, "the assignment at line %d", line);
+            else
+                sprintf(buffer, "the store %.240s at line %d", Whatif_Linear(node), line);
+            break;
+    }
+    return buffer;
+}
+
+const char *Whatif_BlockLines(IRONode *block)
+{
+    static char buffers[2][48];
+    static int next;
+    char *buffer = buffers[next++ & 1];
+    IROLinear *node;
+    int line, low = 0, high = 0;
+
+    for (node = block->first; node != NULL; node = node->next) {
+        line = Whatif_Line(node);
+        if (line > 0) {
+            if (low == 0 || line < low)
+                low = line;
+            if (line > high)
+                high = line;
+        }
+        if (node == block->last)
+            break;
+    }
+    if (low == 0)
+        sprintf(buffer, "a block with no source line");
+    else if (low == high)
+        sprintf(buffer, "line %d", low);
+    else
+        sprintf(buffer, "lines %d-%d", low, high);
     return buffer;
 }

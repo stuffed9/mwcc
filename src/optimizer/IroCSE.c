@@ -1,5 +1,7 @@
 #define CERROR_FILE "IroCSE.c"
 #include "compiler/common.h"
+#include <stdio.h>
+#include <string.h>
 #include "compiler/IroCSE.h"
 #include "compiler/Whatif.h"
 #include "compiler/enode.h"
@@ -1076,6 +1078,93 @@ void move_common_sub(IROExpr *group)
     }
 }
 
+/* What-if (not part of mwcceppc.exe): the last node from FROM up to (not including) TO, in list order, that kills CSE;
+   with FIRST, the first one. */
+static IROLinear *Whatif_CseKiller(IROLinear *from, IROLinear *to, IROLinear *last, IROExpr *cse, int first)
+{
+    IROLinear *node;
+    IROLinear *killer = NULL;
+
+    for (node = from; node != NULL && node != to; node = node->next) {
+        mark_dependent_exprs(node);
+        if ((cse->index >> 5) < killed_exprs->size && (killed_exprs->bits[cse->index >> 5] & (1 << cse->index))) {
+            killer = node;
+            if (first)
+                break;
+        }
+        if (node == last)
+            break;
+    }
+    return killer;
+}
+
+/* What-if: STMT (in BLOCK) has the same tree as an earlier candidate, but none was available: say which one and what
+   killed it. */
+static void Whatif_CseNear(IROLinear *stmt, IRONode *block)
+{
+    IROExpr *cse;
+    IROExpr *best = NULL;
+    IROExpr *inBlock = NULL;
+    IROLinear *node;
+    IROLinear *killer;
+    IRONode *pred;
+    int i;
+    int line = Whatif_Line(stmt);
+    int bestLine = 0;
+    char what[400];
+
+    for (cse = expr_list; cse != NULL; cse = cse->next) {
+        if (cse->linear == stmt || cse->use != NULL || cse->hasSideEffects ||
+            IroUtil_LinearConstantTreesSame(stmt, cse->linear) == 0)
+            continue;
+        if (cse->node == block) {
+            for (node = block->first; node != NULL && node != stmt; node = node->next) {
+                if (node == cse->linear)
+                    inBlock = cse;
+                if (node == block->last)
+                    break;
+            }
+        }
+        if (best == NULL || (Whatif_Line(cse->linear) <= line && Whatif_Line(cse->linear) > bestLine)) {
+            best = cse;
+            bestLine = Whatif_Line(cse->linear);
+        }
+    }
+    if (inBlock != NULL)
+        best = inBlock;
+    if (best == NULL)
+        return;
+    sprintf(what, "line %d: %.200s computed again, not reused from line %d", line, Whatif_Linear(stmt),
+            Whatif_Line(best->linear));
+    if (best == inBlock) {
+        killer = Whatif_CseKiller(best->linear->next, stmt, block->last, best, 1);
+        if (killer != NULL)
+            Whatif_Near("cse", stmt, "%s: %s %s", what, Whatif_Writer(killer), Whatif_Killed(killer, best->depends));
+        return;
+    }
+    killer = Whatif_CseKiller(block->first, stmt, block->last, best, 0);
+    if (killer != NULL) {
+        Whatif_Near("cse", stmt, "%s: %s %s", what, Whatif_Writer(killer), Whatif_Killed(killer, best->depends));
+        return;
+    }
+    for (i = 0; i < block->numpred; i++) {
+        pred = iroNodesByIndex[block->pred[i]];
+        if (pred->out == NULL || ((best->index >> 5) < pred->out->size &&
+                                  (pred->out->bits[best->index >> 5] & (1 << best->index))))
+            continue;
+        if (pred->kill != NULL && (best->index >> 5) < pred->kill->size &&
+            (pred->kill->bits[best->index >> 5] & (1 << best->index)) &&
+            (killer = Whatif_CseKiller(pred->first, NULL, pred->last, best, 0)) != NULL) {
+            Whatif_Near("cse", stmt, "%s: on the path through %s, %s %s", what, Whatif_BlockLines(pred),
+                        Whatif_Writer(killer), Whatif_Killed(killer, best->depends));
+        } else {
+            Whatif_Near("cse", stmt, "%s: the path through %s doesn't compute it (another branch or a loop entry)",
+                        what, Whatif_BlockLines(pred));
+        }
+        return;
+    }
+}
+
 void IRO_CommonSubs(void)
 {
     IROExpr *def;
@@ -1097,16 +1186,29 @@ void IRO_CommonSubs(void)
                     if (cse->linear != stmt && cse->use == NULL && (cse->index >> 5) < availableExpressions->size &&
                         (availableExpressions->bits[cse->index >> 5] & (1 << cse->index)) != 0 &&
                         IroUtil_LinearConstantTreesSame(stmt, cse->linear) != 0) {
-                        if (Whatif_Active() &&
-                            Whatif_DecideOnce("cse", stmt, 1, "line %d: %s reuses the value computed at line %d",
-                                          Whatif_Line(stmt), Whatif_Linear(stmt), Whatif_Line(cse->linear)))
-                            break;
+                        if (Whatif_Active()) {
+                            if (strcmp(Whatif_Depends(cse->depends), "no variable") == 0)
+                                Whatif_Why("available on every path from line %d: it reads no variable (an address "
+                                           "or a constant), so no write can kill it, only a path that doesn't "
+                                           "compute it", Whatif_Line(cse->linear));
+                            else
+                                Whatif_Why("available on every path from line %d: nothing in between writes %s%s",
+                                           Whatif_Line(cse->linear), Whatif_Depends(cse->depends),
+                                           Whatif_ReadsMemory(cse->depends)
+                                               ? ", and there is no call or store through a pointer (it reads memory)"
+                                               : "");
+                            if (Whatif_DecideOnce("cse", stmt, 1, "line %d: %s reuses the value computed at line %d",
+                                                  Whatif_Line(stmt), Whatif_Linear(stmt), Whatif_Line(cse->linear)))
+                                break;
+                        }
                         IroUtil_VisitLinearTree(stmt, (void (*)(IROLinear *, int))fn_0044e360);
                         stmt->flags |= 8;
                         stmt->expr->use = cse;
                         break;
                     }
                 }
+                if (cse == NULL && Whatif_Active())
+                    Whatif_CseNear(stmt, proc);
             }
             if (stmt->expr != NULL)
                 IroBitVect_SetBit(stmt->expr->index, availableExpressions);

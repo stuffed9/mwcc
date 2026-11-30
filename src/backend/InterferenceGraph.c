@@ -725,6 +725,8 @@ void SpillCode_CoalesceCopies(SInt32 regclass, UInt32 numRegs)
             if (destinationReg == sourceReg) {
                 Explain_Copy(instr, instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,
                              destinationReg, sourceReg, "removed: already the same register");
+                if (Whatif_Active())
+                    Whatif_Done(instr);
                 PCode_UnlinkInstruction(instr);
                 continue;
             }
@@ -752,6 +754,8 @@ void SpillCode_CoalesceCopies(SInt32 regclass, UInt32 numRegs)
                 for (i = 0; i < numRegs; i++)
                     if (Coalesce_Interferes(upperReg, i))
                         Coalesce_AddInterference(lowerReg, i);
+                if (Whatif_Active())
+                    Whatif_Done(instr);
                 PCode_UnlinkInstruction(instr);
             } else {
                 Explain_Copy(instr, instr->operandData.operands[0].value.reg, instr->operandData.operands[1].value.reg,
