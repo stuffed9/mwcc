@@ -456,14 +456,14 @@ void COpt_CopyPropagation(SInt32 mode)
                 int source = copy->operandData.operands[0].value.reg;
                 int replacement = copy->operandData.operands[1].value.reg;
                 if (source >= 32 && source <= gInitialObjectGPRLast) {
-                    Whatif_Near("bcopy", copy, "%s kept: its destination is a variable's register (only copies into "
-                                "temporaries are removed)", Whatif_Instr(copy));
+                    Whatif_Near("bcopy", copy, "%s kept: its destination is the register of an object of the C++ "
+                                "exception actions, allocated before the parameters (never in C)", Whatif_Instr(copy));
                 } else if (copy_propagation_mode == 0 && replacement < 32) {
                     Whatif_Near("bcopy", copy, "%s kept: its source is a machine register (an argument or a result), "
                                 "which this pass doesn't propagate", Whatif_Instr(copy));
                 } else {
                     Whatif_Why("the copy reaches each use of its destination with nothing in between writing its "
-                               "source, and the destination is a temporary, not a variable's register");
+                               "source; a copy into a named local is removed like any other");
                     if (Whatif_DecideOnce("bcopy", copy, 1,
                                           "%s: its uses read the source instead, and the copy is removed",
                                           Whatif_Instr(copy)))
