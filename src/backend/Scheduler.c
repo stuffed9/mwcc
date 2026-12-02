@@ -35,6 +35,10 @@
 #include "compiler/Registers.h"
 #include "compiler/Switch.h"
 #include "compiler/Whatif.h"
+#include "compiler/Explain.h"
+#include "compiler/MachineSimulation603.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 SInt32 gVirtualRegistersActive;
@@ -553,6 +557,130 @@ static CColoringNode *Whatif_Schedule(PCodeBlock *block, CColoringNode *tail, UI
     return ranked[choice];
 }
 
+/* Explain instrumentation (not part of mwcceppc.exe), see compiler/Explain.h: the scheduling log, one section
+ * "SCHEDULE <pass> B<n>" per block that schedule_block orders in an explained function. It gives everything that the
+ * scheduler's choices depend on, for a tool to replay them and to rebuild the dependence graph for another order:
+ *
+ *   machine 603 count 2 virtual 1 maxheight 12
+ *   N <i> <instr> op=<opcode> lat=<latency> unit=<unit> st=<stage cycles> rank=<rank> fl=<flags> late=<checkLate>
+ *     h=<height> lc=<latest cycle> ln=<source line> ops=<operands> succ=<j>:<latency>,...
+ *     (one line per instruction, in the order the scheduler gets them; an operand is <class><reg>:<flags & 3>, with
+ *     class g, f, v (AltiVec), s (SPR) or c (CR field), or m/i<object>:<a> for a memory or immediate operand with an
+ *     object, a = 1 when that object may be reached through a pointer (only worked out for loads and stores, as
+ *     the scheduler does), or m- for a memory operand without one; succ is the dependent instructions, the
+ *     conflicts list in its order, each with the cycles it must wait; unit and st come from the 603 model's table,
+ *     the one that -proc gekko selects; the instruction's text is in the PCODE listing before, by its address)
+ *   S <i> <cycle>   (one line per pick, in the order the scheduler issues them)
+ * Nothing here changes what the scheduler does. */
+static CColoringNode **explain_sched_nodes;
+static int explain_sched_count;
+static int explain_sched_capacity;
+
+static int Explain_SchedMayAlias(Object *object)
+{
+    UInt8 type;
+
+    return object->datatype == DDATA || PCodeUtilities_Require(object) ||
+           (object->datatype == DLOCAL &&
+            (object->u.var.info->noregister != 0 || (type = object->type->type) == TYPEARRAY || type == TYPESTRUCT ||
+             type == TYPECLASS || (type == TYPEMEMBERPOINTER && object->type->size == 12)));
+}
+
+static int Explain_SchedIndex(CColoringNode *node)
+{
+    int i;
+
+    for (i = 0; i < explain_sched_count; i++)
+        if (explain_sched_nodes[i] == node)
+            return i;
+    return -1;
+}
+
+static void Explain_SchedBlock(PCodeBlock *block, CColoringNode *head)
+{
+    static const char classes[] = "gfscimxxxv";
+    CColoringNode *node;
+    CColoringList *conflict;
+    PCodeInstruction *instr;
+    PCodeOperand *op;
+    const MachineOpcodeInfo *info;
+    int i;
+    int k;
+    int first;
+
+    explain_sched_count = 0;
+    for (node = head; node != NULL; node = node->prev) {
+        if (explain_sched_count == explain_sched_capacity) {
+            CColoringNode **grown;
+            explain_sched_capacity = explain_sched_capacity ? explain_sched_capacity * 2 : 256;
+            grown = (CColoringNode **)realloc(explain_sched_nodes, explain_sched_capacity * sizeof(*grown));
+            if (grown == NULL) {
+                explain_sched_count = 0;
+                return;
+            }
+            explain_sched_nodes = grown;
+        }
+        explain_sched_nodes[explain_sched_count++] = node;
+    }
+    fprintf(explain_out, "\n=== SCHEDULE %s B%ld ===\n", gVirtualRegistersActive ? "before colouring" : "after colouring",
+            (long)block->index);
+    fprintf(explain_out, "machine %s count %ld virtual %d maxheight %d\n",
+            data_00581b80 == &machine603 ? "603" : "other", (long)data_00581b80->count, gVirtualRegistersActive ? 1 : 0,
+            (int)max_height);
+    for (i = 0; i < explain_sched_count; i++) {
+        node = explain_sched_nodes[i];
+        instr = node->obj;
+        /* Only the 603's table: the tool replays only that model (-proc gekko selects it). */
+        info = Explain_Machine603Info(instr);
+        fprintf(explain_out,
+                "N %d %08lX op=%d lat=%d unit=%d st=%d,%d,%d,%d rank=%d fl=%lX late=%d h=%d lc=%d ln=%ld ops=", i,
+                (unsigned long)instr, (int)instr->opcode, (int)node->latency, (int)info->executionUnit,
+                (int)info->stageCycles[0], (int)info->stageCycles[1], (int)info->stageCycles[2],
+                (int)info->stageCycles[3], (int)gPCodeOpcodeDescriptors[instr->opcode].rank,
+                (unsigned long)instr->flags, (int)data_00581b80->checkLate(instr), (int)node->height,
+                (int)node->latestCycle, Explain_InstrLine(instr));
+        first = 1;
+        op = instr->operandData.operands;
+        for (k = 0; k < instr->operand_count; k++, op++) {
+            switch (op->kind) {
+                case PCOp_GPR:
+                case PCOp_FPR:
+                case PCOp_SPR:
+                case PCOp_CRFIELD:
+                case PCOp_VR:
+                    fprintf(explain_out, "%s%c%ld:%d", first ? "" : ",", classes[op->kind], (long)op->value.reg,
+                            op->flags & 3);
+                    first = 0;
+                    break;
+                case PCOp_MEMORY:
+                case PCOp_IMMEDIATE:
+                    if (op->object == NULL && op->kind == PCOp_MEMORY) {
+                        fprintf(explain_out, "%sm-", first ? "" : ",");
+                        first = 0;
+                    } else if (op->object != NULL) {
+                        fprintf(explain_out, "%s%c%08lX:%d", first ? "" : ",", classes[op->kind],
+                                (unsigned long)op->object,
+                                (instr->flags & (fIsRead | fIsWrite)) != 0 ? Explain_SchedMayAlias(op->object) : 0);
+                        first = 0;
+                    }
+                    break;
+            }
+        }
+        if (first)
+            fprintf(explain_out, "-");
+        fprintf(explain_out, " succ=");
+        first = 1;
+        for (conflict = node->conflicts; conflict != NULL; conflict = conflict->next) {
+            fprintf(explain_out, "%s%d:%d", first ? "" : ",", Explain_SchedIndex(conflict->owner),
+                    (int)conflict->value);
+            first = 0;
+        }
+        if (first)
+            fprintf(explain_out, "-");
+        fprintf(explain_out, "\n");
+    }
+}
+
 void schedule_block(PCodeBlock *function)
 {
     CColoringNode *cursor;
@@ -589,6 +717,8 @@ void schedule_block(PCodeBlock *function)
     }
     for (cursor = tail; cursor != NULL; cursor = cursor->prev)
         cursor->latestCycle = max_height - cursor->height;
+    if (explain_active)
+        Explain_SchedBlock(function, tail);
     function->reverse_instructions = NULL;
     function->instructions = function->reverse_instructions;
     function->instruction_count = 0;
@@ -606,6 +736,8 @@ void schedule_block(PCodeBlock *function)
             if (Whatif_Active())
                 selected = Whatif_Schedule(function, tail, iteration, selected);
             selectedObject = selected->obj;
+            if (explain_active)
+                fprintf(explain_out, "S %d %d\n", Explain_SchedIndex(selected), (int)iteration);
             if (selected->conflicts != NULL) {
                 for (conflict = selected->conflicts; conflict != NULL; conflict = conflict->next) {
                     neighbor = conflict->owner;

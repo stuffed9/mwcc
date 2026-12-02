@@ -614,6 +614,64 @@ void InterferenceGraph_SpillRegisters(int reg_class, int register_count)
     }
 }
 
+/* Explain instrumentation (not part of mwcceppc.exe): what SpillCode_ConstructInterference reads, for
+ * wrbs-decomp/tools/mwcc_sched.py, which rebuilds the graph for another order of a block's instructions.
+ *   === INTERFERENCE INPUT <class>: <register count> ===
+ *   B<index> out: <registers live out>
+ *     <instr> m<is a move> s<its operands[1] register> ops: <reg>:<flags&3> ... [x: <a>-<b> ...]
+ * ops are the operands of the class in operand order (1 use, 2 definition), x the edges that the instruction adds
+ * whatever is live (the GPR constraints). */
+static void Explain_InterferenceInput(SInt32 registerClass, UInt32 registerCount)
+{
+    PCodeBlock *block;
+    PCodeInstruction *instruction;
+    PCodeOperand *operand;
+    UInt32 i, k;
+
+    fprintf(explain_out, "\n=== INTERFERENCE INPUT %s: %lu ===\n", registerClass == 0 ? "r" : registerClass == 1 ? "f" : "v",
+            (unsigned long)registerCount);
+    for (block = gPCodeBlocks; block != NULL; block = block->next) {
+        UInt32 *out = gPCodeBlockLiveness[block->index].liveout;
+        fprintf(explain_out, "B%d out:", (int)block->index);
+        for (i = 0; i < registerCount; i++)
+            if (out[i >> 5] & (1 << (i & 0x1f)))
+                fprintf(explain_out, " %lu", (unsigned long)i);
+        fprintf(explain_out, "\n");
+        for (instruction = block->instructions; instruction != NULL; instruction = instruction->next) {
+            fprintf(explain_out, "  %08lX m%d s%d ops:", (unsigned long)instruction, (instruction->flags & fIsMove) != 0,
+                    instruction->operand_count > 1 ? (int)instruction->operandData.operands[1].value.reg : -1);
+            for (i = instruction->operand_count, operand = instruction->operandData.operands; i--; operand++)
+                if (operand->kind == registerClass)
+                    fprintf(explain_out, " %d:%d", (int)operand->value.reg, (int)(operand->flags & 3));
+            if (registerClass == 0) {
+                fprintf(explain_out, " x:");
+                if (instruction->flags & (fIsRead | fIsWrite)) {
+                    if (instruction->operandData.operands[1].value.reg >= 0x20)
+                        fprintf(explain_out, " 0-%d", (int)instruction->operandData.operands[1].value.reg);
+                    if (instruction->flags & 0x8000)
+                        fprintf(explain_out, " %d-%d", (int)instruction->operandData.operands[0].value.reg,
+                                (int)instruction->operandData.operands[1].value.reg);
+                } else if (instruction->opcode == PC_ADDI || instruction->opcode == PC_ADDIS) {
+                    if (instruction->operandData.operands[1].value.reg >= 0x20)
+                        fprintf(explain_out, " 0-%d", (int)instruction->operandData.operands[1].value.reg);
+                } else if (instruction->opcode >= 0x37 && instruction->opcode <= 0x3b) {
+                    if (instruction->operandData.operands[0].value.reg >= 0x20)
+                        fprintf(explain_out, " 0-%d", (int)instruction->operandData.operands[0].value.reg);
+                }
+                if (instruction->flags & 0x20) {
+                    for (k = 0x32; k < instruction->operand_count; k++) {
+                        fprintf(explain_out, " %d-0", (int)instruction->operandData.operands[k].value.reg);
+                        for (i = 3; i <= 0xc; i++)
+                            fprintf(explain_out, " %d-%lu", (int)instruction->operandData.operands[k].value.reg,
+                                    (unsigned long)i);
+                    }
+                }
+            }
+            fprintf(explain_out, "\n");
+        }
+    }
+}
+
 void SpillCode_ConstructInterference(SInt32 registerClass, UInt32 registerCount)
 {
     UInt32 *bits;
@@ -631,6 +689,8 @@ void SpillCode_ConstructInterference(SInt32 registerClass, UInt32 registerCount)
         }
     }
     bits = (UInt32 *)oalloc(((registerCount + 0x1f) >> 5) << 2);
+    if (explain_active)
+        Explain_InterferenceInput(registerClass, registerCount);
     for (block = gPCodeBlocks; block != NULL; block = block->next) {
         CodeMotion_AllocateBits(bits, gPCodeBlockLiveness[block->index].liveout, registerCount);
         for (instruction = block->reverse_instructions; instruction != NULL; instruction = instruction->previous) {

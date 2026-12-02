@@ -13,6 +13,8 @@ extern void assign_entry_to_execution_unit(PCodeInstruction *instr);
 extern int fn_0052dfa0(PCodeInstruction *instruction);
 extern void fn_0052e000(void);
 extern SInt32 get_adjusted_latency(struct PCodeInstruction *p);
+/* Explain instrumentation: the 603 table entry of an instruction's opcode. */
+extern const struct MachineOpcodeInfo *Explain_Machine603Info(PCodeInstruction *instruction);
 
 #ifdef __cplusplus
 }

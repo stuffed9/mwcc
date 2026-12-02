@@ -666,3 +666,10 @@ int get_opcode_table_entry(PCodeInstruction *instruction)
 {
     return machine_opcode_info[instruction->opcode].stageCycles[3];
 }
+
+/* Explain instrumentation (not part of mwcceppc.exe): this model's table entry for an instruction's opcode, for the
+ * scheduling log (see Scheduler.c). */
+const MachineOpcodeInfo *Explain_Machine603Info(PCodeInstruction *instruction)
+{
+    return &machine_opcode_info[instruction->opcode];
+}
